@@ -301,11 +301,6 @@ class CoilWindow(Gtk.Window):
         self.ssh_btn.add(ssh_box)
         hb.pack_start(self.ssh_btn)
 
-        menu_btn = Gtk.MenuButton()
-        menu_btn.set_image(Gtk.Image.new_from_icon_name("open-menu-symbolic", Gtk.IconSize.BUTTON))
-        menu_btn.set_popover(self._build_menu_popover())
-        hb.pack_end(menu_btn)
-
         self.broadcast_btn = Gtk.ToggleButton(label="Broadcast: OFF")
         self.broadcast_btn.set_tooltip_text("When ON, playbooks run in ALL open terminal tabs simultaneously")
         self.broadcast_btn.connect("toggled", self._on_broadcast_toggled)
@@ -361,6 +356,13 @@ class CoilWindow(Gtk.Window):
 
         self.notebook = Gtk.Notebook()
         self.notebook.set_scrollable(True)
+        menu_btn = Gtk.MenuButton()
+        menu_btn.set_relief(Gtk.ReliefStyle.NONE)
+        menu_btn.set_tooltip_text("Coil Menu")
+        menu_btn.set_image(Gtk.Image.new_from_icon_name("open-menu-symbolic", Gtk.IconSize.BUTTON))
+        menu_btn.set_popover(self._build_menu_popover())
+        menu_btn.show_all()
+        self.notebook.set_action_widget(menu_btn, Gtk.PackType.END)
         self.paned.pack2(self.notebook, resize=True, shrink=False)
 
         self.reload_library()
