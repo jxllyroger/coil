@@ -133,8 +133,12 @@ class CoilWindow(Gtk.Window):
 
         self.items = []
 
-        hb = Gtk.HeaderBar(show_close_button=True, title="Coil", subtitle="Sysadmin Terminal & Playbook Workbench")
-        self.set_titlebar(hb)
+        self.main_vbox = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        self.add(self.main_vbox)
+
+        hb = Gtk.ActionBar()
+        self.header_bar = hb
+        self.main_vbox.pack_start(hb, False, False, 0)
 
         theme = Gtk.IconTheme.get_default()
         toggle_icon = next((n for n in ("sidebar-show-symbolic", "view-list-symbolic", "open-menu-symbolic") if theme.has_icon(n)), "view-list-symbolic")
@@ -168,7 +172,7 @@ class CoilWindow(Gtk.Window):
 
         self.paned = Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL)
         self.paned.set_position(310)
-        self.add(self.paned)
+        self.main_vbox.pack_start(self.paned, True, True, 0)
 
         self.sidebar = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, border_width=8)
         self.paned.pack1(self.sidebar, resize=False, shrink=False)
@@ -512,11 +516,18 @@ class CoilWindow(Gtk.Window):
         enabled = force or (get_setting("dropdown_mode") == "true")
         was_active = getattr(self, "_dropdown_active", False)
         self._dropdown_active = enabled
+        was_realized = self.get_realized()
+        if was_realized and (enabled != was_active):
+            self.hide()
+            self.unrealize()
+
         if enabled:
             try:
                 pct = max(20, min(95, int(get_setting("dropdown_height") or "50")))
             except ValueError:
                 pct = 50
+            self.set_decorated(False)
+            self.main_vbox.reorder_child(self.header_bar, 1)
             self.set_keep_above(True)
             self.set_skip_taskbar_hint(True)
             self.stick()
@@ -528,12 +539,18 @@ class CoilWindow(Gtk.Window):
                 self.resize(geom.width, h)
                 self.move(geom.x, geom.y)
         else:
+            self.set_decorated(True)
+            self.main_vbox.reorder_child(self.header_bar, 0)
             self.set_keep_above(False)
             self.set_skip_taskbar_hint(False)
             self.unstick()
             if was_active:
                 self.resize(1180, 720)
                 self.set_position(Gtk.WindowPosition.CENTER)
+
+        if was_realized and (enabled != was_active):
+            self.show_all()
+            self.present()
 
     def toggle_visor(self):
         if self.get_visible() and self.is_active():
