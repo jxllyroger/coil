@@ -134,7 +134,9 @@ class CoilWindow(Gtk.Window):
         hb = Gtk.HeaderBar(show_close_button=True, title="Coil", subtitle="Sysadmin Terminal & Playbook Workbench")
         self.set_titlebar(hb)
 
-        btn_toggle = Gtk.Button.new_from_icon_name("view-sidetree-symbolic", Gtk.IconSize.BUTTON)
+        theme = Gtk.IconTheme.get_default()
+        toggle_icon = next((n for n in ("sidebar-show-symbolic", "view-list-symbolic", "open-menu-symbolic") if theme.has_icon(n)), "view-list-symbolic")
+        btn_toggle = Gtk.Button.new_from_icon_name(toggle_icon, Gtk.IconSize.BUTTON)
         btn_toggle.set_tooltip_text("Toggle Playbook Sidebar (Ctrl+B)")
         btn_toggle.connect("clicked", lambda *_: self.toggle_sidebar())
         hb.pack_start(btn_toggle)
