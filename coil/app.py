@@ -693,7 +693,7 @@ class CoilWindow(Gtk.Window):
                 self.set_position(Gtk.WindowPosition.CENTER)
 
         if was_realized and (enabled != was_active):
-            self.show_all()
+            self.show()
             self.sidebar.set_visible(self._sidebar_open)
             self.present()
 
