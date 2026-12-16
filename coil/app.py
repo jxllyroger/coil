@@ -144,9 +144,7 @@ class TerminalPane(Gtk.Frame):
         return True
 
     def send_command(self, text):
-        payload = text.rstrip("
-") + "
-"
+        payload = text.rstrip("\n") + "\n"
         self.vte.feed_child(payload.encode("utf-8"))
         self.vte.grab_focus()
 
