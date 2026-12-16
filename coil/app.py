@@ -783,7 +783,8 @@ class CoilWindow(Gtk.Window):
 
 
 class CoilApp:
-    def __init__(self, force_dropdown=False):
+    def __init__(self, force_dropdown=False, start_hidden=False):
+        self.start_hidden = start_hidden
         init_db()
         self.win = CoilWindow()
         self.win.app_ref = self
@@ -841,7 +842,8 @@ class CoilApp:
 
     def run(self):
         signal.signal(signal.SIGINT, signal.SIG_DFL)
-        self.win.show_all()
         if self.win._dropdown_active:
             self.win.apply_dropdown_mode(force=True)
+        if not self.start_hidden:
+            self.win.show_all()
         Gtk.main()

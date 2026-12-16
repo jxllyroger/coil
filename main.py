@@ -26,6 +26,7 @@ if __name__ == "__main__":
         if send_toggle():
             sys.exit(0)
     force_dropdown = "--dropdown" in sys.argv
+    start_hidden = "--hidden" in sys.argv
     from coil.app import CoilApp
-    app = CoilApp(force_dropdown=force_dropdown)
+    app = CoilApp(force_dropdown=force_dropdown, start_hidden=start_hidden)
     app.run()
