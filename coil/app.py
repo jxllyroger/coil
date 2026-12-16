@@ -510,13 +510,13 @@ class CoilWindow(Gtk.Window):
 
     def apply_dropdown_mode(self, force=False):
         enabled = force or (get_setting("dropdown_mode") == "true")
+        was_active = getattr(self, "_dropdown_active", False)
         self._dropdown_active = enabled
         if enabled:
             try:
                 pct = max(20, min(95, int(get_setting("dropdown_height") or "50")))
             except ValueError:
                 pct = 50
-            self.set_decorated(False)
             self.set_keep_above(True)
             self.set_skip_taskbar_hint(True)
             self.stick()
@@ -528,10 +528,12 @@ class CoilWindow(Gtk.Window):
                 self.resize(geom.width, h)
                 self.move(geom.x, geom.y)
         else:
-            self.set_decorated(True)
             self.set_keep_above(False)
             self.set_skip_taskbar_hint(False)
             self.unstick()
+            if was_active:
+                self.resize(1180, 720)
+                self.set_position(Gtk.WindowPosition.CENTER)
 
     def toggle_visor(self):
         if self.get_visible() and self.is_active():
@@ -560,6 +562,9 @@ class CoilWindow(Gtk.Window):
             return True
         if ctrl and shift and event.keyval in (Gdk.KEY_T, Gdk.KEY_t):
             self.add_terminal_tab("local")
+            return True
+        if ctrl and not shift and event.keyval == Gdk.KEY_comma:
+            self._open_settings()
             return True
         return False
 
