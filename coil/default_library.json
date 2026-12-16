@@ -1,0 +1,130 @@
+{
+    "oneliners": [
+        {
+            "name": "Bootstrap",
+            "command": "if [ -z \"$PANEL\" ]; then\n    PANEL=\"Standalone (No Panel)\"\n    DOMLOG_GLOB=\"/var/log/apache2/access* /var/log/httpd/access* /var/log/nginx/access*\"\n    FPM_POOL_GLOB=\"/etc/php/*/fpm/pool.d/*.conf /etc/php-fpm.d/*.conf\"\n    FPM_LOG_GLOB=\"/var/log/php*-fpm.log /var/log/php-fpm/error.log\"\n\n    if [[ -d /usr/local/cpanel ]] || [[ -f /usr/local/cpanel/cpanel ]]; then\n        PANEL=\"cPanel/WHM ($(cat /usr/local/cpanel/version 2>/dev/null || echo 'unknown'))\"\n        DOMLOG_GLOB=\"/usr/local/apache/domlogs/*/*\"\n        FPM_POOL_GLOB=\"/opt/cpanel/ea-php*/root/etc/php-fpm.d/*.conf\"\n        FPM_LOG_GLOB=\"/opt/cpanel/ea-php*/root/usr/var/log/php-fpm/*\"\n    elif [[ -d /usr/local/directadmin ]] || [[ -f /usr/local/directadmin/directadmin ]]; then\n        PANEL=\"DirectAdmin ($(/usr/local/directadmin/directadmin v 2>/dev/null | awk '{print $2}' | grep . || echo 'installed'))\"\n        DOMLOG_GLOB=\"/var/log/httpd/domains/*.log /var/log/nginx/domains/*.log\"\n        FPM_POOL_GLOB=\"/usr/local/directadmin/data/users/*/php/php-fpm*.conf /usr/local/php*/etc/php-fpm.d/*.conf\"\n        FPM_LOG_GLOB=\"/usr/local/php*/var/log/php-fpm.log /var/log/php-fpm*.log\"\n    elif [[ -d /usr/local/psa ]] || [[ -d /opt/psa ]] || [[ -f /usr/local/psa/bin/sw-engine-pleskrun ]]; then\n        PANEL=\"Plesk ($(cat /usr/local/psa/version 2>/dev/null | awk '{print $1}' | grep . || echo 'installed'))\"\n        DOMLOG_GLOB=\"/var/www/vhosts/system/*/logs/*access*log\"\n        FPM_POOL_GLOB=\"/opt/plesk/php/*/etc/php-fpm.d/*.conf /etc/php/*/fpm/pool.d/*.conf\"\n        FPM_LOG_GLOB=\"/var/log/plesk-php*-fpm/error.log\"\n    fi\nfi",
+            "category": "Bootstrap",
+            "description": "Silently detect control panel, version, and set $PANEL, $DOMLOG_GLOB, $FPM_POOL_GLOB, and $FPM_LOG_GLOB"
+        },
+        {
+            "name": "Panel Check",
+            "command": "echo \"Host: $(hostname) | Panel: ${PANEL:-Standalone (No Panel)}\"",
+            "category": "Triage",
+            "description": "Print hostname and detected $PANEL"
+        },
+        {
+            "name": "find_mem_limit",
+            "command": "find /home -path '*/virtfs/*' -prune -o -type f -name \"*.ini\" -exec grep -H memory_limit {} +",
+            "category": "Filesystem",
+            "description": "Find memory_limit settings in /home"
+        },
+        {
+            "name": "top_cpu_users",
+            "command": "ps -eo pid,ppid,cmd,%mem,%cpu --sort=-%cpu | head -n 11",
+            "category": "Processes",
+            "description": "Top 10 CPU using processes"
+        },
+        {
+            "name": "top_mem_users",
+            "command": "ps -eo pid,ppid,cmd,%mem,%cpu --sort=-%mem | head -n 11",
+            "category": "Processes",
+            "description": "Top 10 memory using processes"
+        },
+        {
+            "name": "fpm_settings",
+            "command": "grep -HE \"^\\s*pm\\.(max_children|max_requests)\" $FPM_POOL_GLOB 2>/dev/null",
+            "category": "PHP-FPM",
+            "description": "Check pm.max_children and pm.max_requests across FPM pools"
+        },
+        {
+            "name": "max_children_board",
+            "command": "grep -hE \"reached (pm\\.)?max_children\" $FPM_LOG_GLOB 2>/dev/null | awk '{print $5}' | sort | uniq -c | sort -nr",
+            "category": "PHP-FPM",
+            "description": "Check for max_children warnings in PHP-FPM logs"
+        },
+        {
+            "name": "top_asn_hr",
+            "command": "for each in $(grep -h $(date +%d/%b/%Y:%H) $DOMLOG_GLOB 2>/dev/null | awk '{print $1}' | sort | uniq -c | sort -nr | head -10 | awk '{print $2}' ); do echo -n \"IP: $each | ASN: \"; curl -s ipinfo.io/$each/org; echo \"\"; done",
+            "category": "Web Logs",
+            "description": "Top 10 user IPs and ASNs seen in domlogs this hour"
+        },
+        {
+            "name": "top_ip_hr",
+            "command": "grep -h $(date +%d/%b/%Y:%H) $DOMLOG_GLOB 2>/dev/null | awk '{print $1}' | sort | uniq -c | sort -nr | head -10",
+            "category": "Web Logs",
+            "description": "Top 10 user IPs seen in domlogs this hour"
+        },
+        {
+            "name": "top_req_hr",
+            "command": "grep -h $(date +%d/%b/%Y:%H) $DOMLOG_GLOB 2>/dev/null | awk '{print $6, $7, $9}' | sort | uniq -c | sort -nr | head -10",
+            "category": "Web Logs",
+            "description": "Top 10 user requests in the domlogs this hour"
+        },
+        {
+            "name": "top_sites_hr",
+            "command": "grep -c $(date +%d/%b/%Y:%H) $DOMLOG_GLOB 2>/dev/null | grep -v ':0$' | sort -t: -k2 -nr | head -10",
+            "category": "Web Logs",
+            "description": "Top 10 hit sites this hour"
+        },
+        {
+            "name": "top_ua_hr",
+            "command": "grep -h $(date +%d/%b/%Y:%H) $DOMLOG_GLOB 2>/dev/null | awk -F\\\" '{print $6}' | sort | uniq -c | sort -nr | head -10",
+            "category": "Web Logs",
+            "description": "Top 10 user agents this hour"
+        },
+        {
+            "name": "cp_mail_bw",
+            "command": "for u in $(grep '{{DOMAIN}}' /var/log/maillog | grep 'imap-login: Logged in' | grep -oE 'user=<[^>]+>' | cut -d'<' -f2 | cut -d'>' -f1 | sort -u); do echo -n \"$u: \"; grep \"user=<$u>\" /var/log/maillog | grep -oE 'session=<[^>]+>' | cut -d'<' -f2 | cut -d'>' -f1 | xargs -I {} grep {} /var/log/maillog | grep -E 'Disconnected|Closed' | grep -oE 'bytes=[0-9]+/[0-9]+' | cut -d= -f2 | tr '/' '+' | sed 's/$/+0/' | paste -sd\"\" - | bc | awk '{print $1/1048576 \" MB\"}'; done",
+            "category": "cPanel",
+            "description": "Check a domain's IMAP bandwidth usage from maillog"
+        },
+        {
+            "name": "cp_top_pop3_bw",
+            "command": "printf \"\\n%-50s %s\\n\" \"EMAIL ACCOUNT\" \"TOTAL POP3 DOWNLOADED\" ; printf \"%-50s %s\\n\" \"--------------------------------------------------\" \"------------------\" ; grep \"pop3(\" /var/log/maillog | awk -F'pop3\\\\(|\\\\): Disconnected' '{print $2}' | awk '{split($NF,b,\"/\"); user=$1; gsub(/<.*/,\"\",user); print user, b[2]}' | awk '{sum[$1]+=$2} END {for (u in sum) printf \"%-50s %.2f MB\\n\", u, sum[u]/1024/1024}' | sort -nr -k2 | head -15",
+            "category": "cPanel",
+            "description": "Top 15 POP3 bandwidth users"
+        },
+        {
+            "name": "disable_cphulk",
+            "command": "whmapi1 configureservice service=cphulkd enabled=0 monitored=0",
+            "category": "cPanel",
+            "description": "Disable cPHulk via whmapi1"
+        },
+        {
+            "name": "wp-cli_myisam_check",
+            "command": "wp db query \"SELECT table_name FROM information_schema.tables WHERE table_schema = DATABASE() AND engine = 'MyISAM';\"",
+            "category": "wp-cli",
+            "description": "Check WordPress database for MyISAM tables via WP-CLI"
+        }
+    ],
+    "recipes": [
+        {
+            "name": "Load Triage",
+            "oneliners": [
+                "Panel Check",
+                "top_cpu_users",
+                "top_mem_users",
+                "max_children_board"
+            ]
+        },
+        {
+            "name": "Traffic Spike Triage",
+            "oneliners": [
+                "Panel Check",
+                "top_sites_hr",
+                "top_ip_hr",
+                "top_ua_hr",
+                "top_req_hr"
+            ]
+        },
+        {
+            "name": "PHP-FPM Triage",
+            "oneliners": [
+                "Panel Check",
+                "max_children_board",
+                "fpm_settings",
+                "find_mem_limit"
+            ]
+        }
+    ]
+}
