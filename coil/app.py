@@ -690,7 +690,7 @@ class CoilWindow(Gtk.Window):
                 self.move(geom.x, geom.y)
         else:
             self.set_decorated(True)
-            self.main_vbox.reorder_child(self.header_bar, 0)
+            self.main_vbox.reorder_child(self.header_bar, 1)
             self.set_keep_above(False)
             self.set_skip_taskbar_hint(False)
             self.unstick()
