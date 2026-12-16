@@ -33,6 +33,23 @@ class SettingsWindow(Gtk.Window):
         self.entry_scroll = Gtk.Entry(hexpand=True, text=get_setting("scrollback_lines") or "10000")
         tgrid.attach(self.entry_scroll, 1, 1, 1, 1)
 
+        dd_frame = Gtk.Frame(label="Guake / Drop-Down Mode")
+        dgrid = Gtk.Grid(row_spacing=10, column_spacing=10, border_width=10)
+        dd_frame.add(dgrid)
+        vbox.pack_start(dd_frame, False, False, 0)
+
+        self.chk_dd = Gtk.CheckButton(label="Enable top-of-screen Drop-Down visor mode")
+        self.chk_dd.set_active(get_setting("dropdown_mode") == "true")
+        dgrid.attach(self.chk_dd, 0, 0, 2, 1)
+
+        dgrid.attach(Gtk.Label(label="Height (%):", xalign=0), 0, 1, 1, 1)
+        self.entry_dd_h = Gtk.Entry(hexpand=True, text=get_setting("dropdown_height") or "50")
+        dgrid.attach(self.entry_dd_h, 1, 1, 1, 1)
+
+        dgrid.attach(Gtk.Label(label="Toggle Hotkey (or bind 'coil --toggle'):", xalign=0), 0, 2, 1, 1)
+        self.entry_dd_hk = Gtk.Entry(hexpand=True, text=get_setting("dropdown_hotkey") or "F12")
+        dgrid.attach(self.entry_dd_hk, 1, 2, 1, 1)
+
         boot_frame = Gtk.Frame(label="Bootstrap (Pre-script)")
         bgrid = Gtk.Grid(row_spacing=10, column_spacing=10, border_width=10)
         boot_frame.add(bgrid)
