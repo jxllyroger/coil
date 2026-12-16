@@ -2,6 +2,8 @@
 import os
 import re
 import signal
+import socket
+import threading
 import gi
 gi.require_version("Gtk", "3.0")
 gi.require_version("Vte", "2.91")
@@ -218,6 +220,8 @@ class CoilWindow(Gtk.Window):
         self.reload_library()
         self.rebuild_ssh_menu()
         self.add_terminal_tab("local")
+        self._dropdown_active = False
+        self.apply_dropdown_mode()
 
     def _build_menu_popover(self):
         pop = Gtk.Popover()
@@ -504,6 +508,43 @@ class CoilWindow(Gtk.Window):
         if self.notebook.get_n_pages() == 0:
             self.add_terminal_tab("local")
 
+    def apply_dropdown_mode(self, force=False):
+        enabled = force or (get_setting("dropdown_mode") == "true")
+        self._dropdown_active = enabled
+        if enabled:
+            try:
+                pct = max(20, min(95, int(get_setting("dropdown_height") or "50")))
+            except ValueError:
+                pct = 50
+            self.set_decorated(False)
+            self.set_keep_above(True)
+            self.set_skip_taskbar_hint(True)
+            self.stick()
+            display = Gdk.Display.get_default()
+            mon = display.get_primary_monitor() or display.get_monitor(0)
+            if mon:
+                geom = mon.get_geometry()
+                h = int(geom.height * (pct / 100.0))
+                self.resize(geom.width, h)
+                self.move(geom.x, geom.y)
+        else:
+            self.set_decorated(True)
+            self.set_keep_above(False)
+            self.set_skip_taskbar_hint(False)
+            self.unstick()
+
+    def toggle_visor(self):
+        if self.get_visible() and self.is_active():
+            self.hide()
+        else:
+            if self._dropdown_active:
+                self.apply_dropdown_mode(force=True)
+            self.show_all()
+            self.present()
+            tab = self.current_terminal()
+            if tab:
+                tab.vte.grab_focus()
+
     def toggle_sidebar(self):
         self.sidebar.set_visible(not self.sidebar.get_visible())
 
@@ -577,11 +618,65 @@ class CoilWindow(Gtk.Window):
 
 
 class CoilApp:
-    def __init__(self):
+    def __init__(self, force_dropdown=False):
         init_db()
         self.win = CoilWindow()
+        self.win.app_ref = self
+        if force_dropdown:
+            self.win.apply_dropdown_mode(force=True)
+        self._hotkey_listener = None
+        self._start_ipc_socket()
+        self.reload_hotkey()
+
+    def _start_ipc_socket(self):
+        sock_path = os.path.expanduser("~/.config/coil/coil.sock")
+        try:
+            if os.path.exists(sock_path):
+                os.remove(sock_path)
+        except OSError:
+            pass
+        srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        srv.bind(sock_path)
+        srv.listen(4)
+
+        def loop():
+            while True:
+                try:
+                    conn, _ = srv.accept()
+                    with conn:
+                        data = conn.recv(64)
+                        if data == b"TOGGLE":
+                            GLib.idle_add(self.win.toggle_visor)
+                except OSError:
+                    break
+
+        threading.Thread(target=loop, daemon=True).start()
+
+    def reload_hotkey(self):
+        if self._hotkey_listener:
+            try:
+                self._hotkey_listener.stop()
+            except Exception:
+                pass
+            self._hotkey_listener = None
+        if not self.win._dropdown_active:
+            return
+        hk = (get_setting("dropdown_hotkey") or "F12").strip()
+        if not hk:
+            return
+        try:
+            from pynput import keyboard
+            combo = f"<{hk.lower()}>" if not hk.startswith("<") else hk.lower()
+            self._hotkey_listener = keyboard.GlobalHotKeys({
+                combo: lambda: GLib.idle_add(self.win.toggle_visor)
+            })
+            self._hotkey_listener.start()
+        except Exception:
+            pass
 
     def run(self):
         signal.signal(signal.SIGINT, signal.SIG_DFL)
         self.win.show_all()
+        if self.win._dropdown_active:
+            self.win.apply_dropdown_mode(force=True)
         Gtk.main()

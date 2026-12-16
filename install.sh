@@ -55,7 +55,8 @@ find "$COIL_DEST/coil" -name __pycache__ -type d -prune -exec rm -rf {} +
 
 cat > "$BIN_DIR/coil" <<WRAP
 #!/bin/sh
-nohup python3 "$COIL_DEST/main.py" >/dev/null 2>&1 &
+if [ "$1" = "--toggle" ]; then exec python3 "$COIL_DEST/main.py" --toggle; fi
+nohup python3 "$COIL_DEST/main.py" "$@" >/dev/null 2>&1 &
 WRAP
 chmod +x "$BIN_DIR/coil"
 

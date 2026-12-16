@@ -13,7 +13,7 @@ class SettingsWindow(Gtk.Window):
     def __init__(self, parent_win):
         super().__init__(title="Coil Settings", transient_for=parent_win, modal=True)
         self.parent_win = parent_win
-        self.set_default_size(480, 460)
+        self.set_default_size(480, 560)
         self.set_border_width(15)
         self.set_position(Gtk.WindowPosition.CENTER_ON_PARENT)
 
@@ -90,6 +90,12 @@ class SettingsWindow(Gtk.Window):
         save_setting("bootstrap_script", self.combo_boot.get_active_text() or "")
         save_setting("bootstrap_smart", "true" if self.chk_smart.get_active() else "false")
         save_setting("github_repo", self.entry_repo.get_text().strip() or "jxllyroger/coil")
+        save_setting("dropdown_mode", "true" if self.chk_dd.get_active() else "false")
+        save_setting("dropdown_height", self.entry_dd_h.get_text().strip() or "50")
+        save_setting("dropdown_hotkey", self.entry_dd_hk.get_text().strip() or "F12")
+        self.parent_win.apply_dropdown_mode()
+        if hasattr(self.parent_win, "app_ref"):
+            self.parent_win.app_ref.reload_hotkey()
 
         for i in range(self.parent_win.notebook.get_n_pages()):
             self.parent_win.notebook.get_nth_page(i).apply_preferences()

@@ -82,6 +82,9 @@ def init_db():
             ("bootstrap_enabled", "true"),
             ("bootstrap_script",  "Bootstrap"),
             ("bootstrap_smart",   "true"),
+            ("dropdown_mode",     "false"),
+            ("dropdown_height",   "50"),
+            ("dropdown_hotkey",   "F12"),
         ]
         for tbl in ("oneliners", "recipes"):
             cols = [r[1] for r in conn.execute(f"PRAGMA table_info({tbl})").fetchall()]
