@@ -86,6 +86,7 @@ def init_db():
             ("dropdown_height",   "50"),
             ("dropdown_hotkey",   "F12"),
             ("theme",             "Coil Dark"),
+            ("sidebar_visible",   "true"),
         ]
         for tbl in ("oneliners", "recipes"):
             cols = [r[1] for r in conn.execute(f"PRAGMA table_info({tbl})").fetchall()]

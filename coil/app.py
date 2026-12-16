@@ -365,6 +365,7 @@ class CoilWindow(Gtk.Window):
         self.reload_library()
         self.rebuild_ssh_menu()
         self.add_terminal_tab("local")
+        self._sidebar_open = (get_setting("sidebar_visible") or "true") == "true"
         self._dropdown_active = False
         self.apply_dropdown_mode()
 
@@ -693,6 +694,7 @@ class CoilWindow(Gtk.Window):
 
         if was_realized and (enabled != was_active):
             self.show_all()
+            self.sidebar.set_visible(self._sidebar_open)
             self.present()
 
     def toggle_visor(self):
@@ -708,7 +710,9 @@ class CoilWindow(Gtk.Window):
                 tab.vte.grab_focus()
 
     def toggle_sidebar(self):
-        self.sidebar.set_visible(not self.sidebar.get_visible())
+        self._sidebar_open = not self.sidebar.get_visible()
+        self.sidebar.set_visible(self._sidebar_open)
+        save_setting("sidebar_visible", "true" if self._sidebar_open else "false")
 
     def _on_window_key(self, _widget, event):
         ctrl = bool(event.state & Gdk.ModifierType.CONTROL_MASK)
@@ -846,4 +850,5 @@ class CoilApp:
             self.win.apply_dropdown_mode(force=True)
         if not self.start_hidden:
             self.win.show_all()
+            self.win.sidebar.set_visible(self.win._sidebar_open)
         Gtk.main()
