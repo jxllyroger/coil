@@ -316,6 +316,7 @@ class CoilWindow(Gtk.Window):
         self.main_vbox.pack_start(self.paned, True, True, 0)
 
         self.sidebar = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, border_width=8)
+        self.sidebar.set_no_show_all(True)
         self.paned.pack1(self.sidebar, resize=False, shrink=False)
 
         self.search_entry = Gtk.SearchEntry(placeholder_text="Filter playbooks (Ctrl+K)...")
@@ -366,6 +367,9 @@ class CoilWindow(Gtk.Window):
         self.rebuild_ssh_menu()
         self.add_terminal_tab("local")
         self._sidebar_open = (get_setting("sidebar_visible") or "true") == "true"
+        for child in self.sidebar.get_children():
+            child.show_all()
+        self.sidebar.set_visible(self._sidebar_open)
         self._dropdown_active = False
         self.apply_dropdown_mode()
 
@@ -693,7 +697,7 @@ class CoilWindow(Gtk.Window):
                 self.set_position(Gtk.WindowPosition.CENTER)
 
         if was_realized and (enabled != was_active):
-            self.show()
+            self.show_all()
             self.sidebar.set_visible(self._sidebar_open)
             self.present()
 
