@@ -9,7 +9,7 @@ from gi.repository import Gtk, Gdk, GLib, Pango, Vte
 
 from coil.db import (
     init_db, get_oneliners, get_recipes, get_setting, save_setting,
-    apply_bootstrap, export_data, import_data
+    apply_bootstrap, export_data, import_data, toggle_pin
 )
 from coil.sshconfig import parse_ssh_config
 from coil.updater import get_local_version
@@ -156,28 +156,23 @@ class CoilWindow(Gtk.Window):
         self.paned.pack1(self.sidebar, resize=False, shrink=False)
 
         self.search_entry = Gtk.SearchEntry(placeholder_text="Filter playbooks (Ctrl+K)...")
-        self.search_entry.connect("changed", lambda *_: self.filter_store.refilter())
+        self.search_entry.connect("changed", lambda *_: self.reload_library())
         self.search_entry.connect("activate", self._on_search_activate)
         self.sidebar.pack_start(self.search_entry, False, False, 0)
 
-        self.store = Gtk.ListStore(str, str, str, str)
-        self.filter_store = self.store.filter_new()
-        self.filter_store.set_visible_func(self._filter_func)
-
-        self.tree = Gtk.TreeView(model=self.filter_store)
+        # Columns: display_label, actual_name, item_type ("folder"|"recipe"|"oneliner"), tooltip, is_pinned
+        self.store = Gtk.TreeStore(str, str, str, str, bool)
+        self.tree = Gtk.TreeView(model=self.store)
+        self.tree.set_headers_visible(False)
         self.tree.set_tooltip_column(3)
+        self.tree.set_enable_tree_lines(True)
         self.tree.connect("row-activated", self._on_row_activated)
+        self.tree.connect("button-press-event", self._on_tree_button)
 
         r_name = Gtk.CellRendererText(ellipsize=Pango.EllipsizeMode.END)
-        col_name = Gtk.TreeViewColumn("Playbook", r_name, text=0)
+        col_name = Gtk.TreeViewColumn("Playbook", r_name, markup=0)
         col_name.set_expand(True)
-        col_name.set_resizable(True)
-
-        col_cat = Gtk.TreeViewColumn("Group", Gtk.CellRendererText(), text=1)
-        col_cat.set_resizable(True)
-
         self.tree.append_column(col_name)
-        self.tree.append_column(col_cat)
 
         scroll = Gtk.ScrolledWindow()
         scroll.set_vexpand(True)
@@ -255,54 +250,136 @@ class CoilWindow(Gtk.Window):
         menu.show_all()
         self.ssh_btn.set_popup(menu)
 
+    def _esc(self, text):
+        return GLib.markup_escape_text(text or "")
+
     def reload_library(self):
+        expanded = set()
+        self.store.foreach(lambda m, p, it: expanded.add(m[it][1]) if (m[it][2] == "folder" and self.tree.row_expanded(p)) else False)
+        if not expanded:
+            expanded = {"★ Pinned", "Recipes"}
+
+        q = self.search_entry.get_text().strip().lower() if hasattr(self, "search_entry") else ""
         self.items = []
         self.store.clear()
-        for r in get_recipes():
+
+        recipes = get_recipes()
+        oneliners = get_oneliners()
+
+        for r in recipes:
             self.items.append({
                 "label": r["name"],
-                "category": "Recipe",
+                "category": "Recipes",
                 "type": "recipe",
+                "pinned": bool(r.get("pinned")),
                 "oneliners": r["oneliners"],
                 "description": " -> ".join(r["oneliners"]),
             })
-            self.store.append([r["name"], "Recipe", "recipe", " -> ".join(r["oneliners"])])
-
-        for ol in get_oneliners():
-            cat = ol["category"] or "Uncategorized"
+        for ol in oneliners:
+            cat = (ol["category"] or "").strip() or "Uncategorized"
             self.items.append({
                 "label": ol["name"],
                 "category": cat,
                 "type": "oneliner",
+                "pinned": bool(ol.get("pinned")),
                 "command": ol["command"],
                 "description": ol.get("description") or "",
             })
-            self.store.append([ol["name"], cat, "oneliner", ol.get("description") or ""])
 
-    def _filter_func(self, model, treeiter, _):
-        q = self.search_entry.get_text().strip().lower()
-        if not q:
+        def matches(it):
+            if not q:
+                return True
+            return (q in it["label"].lower()
+                    or q in it["category"].lower()
+                    or q in it["description"].lower())
+
+        def add_leaf(parent_iter, it):
+            prefix = "▸ " if it["type"] == "recipe" else "• "
+            tip = self._esc(it["description"] or it.get("command", ""))
+            self.store.append(parent_iter, [f"{prefix}{self._esc(it['label'])}", it["label"], it["type"], tip, it["pinned"]])
+
+        # 1. Pinned section
+        pinned_items = [i for i in self.items if i["pinned"] and matches(i)]
+        if pinned_items:
+            p_iter = self.store.append(None, [f"<b>★ Pinned ({len(pinned_items)})</b>", "★ Pinned", "folder", "Pinned favorites", False])
+            for it in pinned_items:
+                add_leaf(p_iter, it)
+
+        # 2. Recipes section
+        rec_items = [i for i in self.items if i["type"] == "recipe" and matches(i)]
+        if rec_items:
+            r_iter = self.store.append(None, [f"<b>Recipes ({len(rec_items)})</b>", "Recipes", "folder", "Multi-step command recipes", False])
+            for it in rec_items:
+                add_leaf(r_iter, it)
+
+        # 3. One-Liner categories
+        cats = sorted(set(i["category"] for i in self.items if i["type"] == "oneliner"))
+        for cat in cats:
+            c_items = [i for i in self.items if i["type"] == "oneliner" and i["category"] == cat and matches(i)]
+            if c_items:
+                c_iter = self.store.append(None, [f"<b>{self._esc(cat)} ({len(c_items)})</b>", cat, "folder", f"{cat} one-liners", False])
+                for it in c_items:
+                    add_leaf(c_iter, it)
+
+        # Expand folders when searching or previously expanded
+        row = self.store.get_iter_first()
+        while row:
+            folder_name = self.store[row][1]
+            if q or folder_name in expanded:
+                self.tree.expand_row(self.store.get_path(row), False)
+            row = self.store.iter_next(row)
+
+    def _on_tree_button(self, tree, event):
+        if event.button != 3:
+            return False
+        hit = tree.get_path_at_pos(int(event.x), int(event.y))
+        if not hit:
+            return False
+        path = hit[0]
+        tree.get_selection().select_path(path)
+        it = self.store.get_iter(path)
+        name, item_type, is_pinned = self.store[it][1], self.store[it][2], self.store[it][4]
+        if item_type == "folder":
             return True
-        name = (model[treeiter][0] or "").lower()
-        cat = (model[treeiter][1] or "").lower()
-        desc = (model[treeiter][3] or "").lower()
-        return q in name or q in cat or q in desc
+
+        menu = Gtk.Menu()
+        pin_item = Gtk.MenuItem(label="Unpin from Top" if is_pinned else "★ Pin to Top")
+        pin_item.connect("activate", lambda *_: (toggle_pin(name, item_type), self.reload_library()))
+        menu.append(pin_item)
+
+        run_item = Gtk.MenuItem(label="Run in Active Tab")
+        run_item.connect("activate", lambda *_: self.execute_item(name, item_type))
+        menu.append(run_item)
+
+        menu.show_all()
+        menu.popup_at_pointer(event)
+        return True
 
     def _on_search_activate(self, _):
-        first = self.filter_store.get_iter_first()
-        if first:
-            self.tree.get_selection().select_iter(first)
-            self._run_selected()
+        folder = self.store.get_iter_first()
+        while folder:
+            child = self.store.iter_children(folder)
+            if child:
+                self.tree.get_selection().select_iter(child)
+                self._run_selected()
+                return
+            folder = self.store.iter_next(folder)
 
-    def _on_row_activated(self, tree, path, _col):
-        model = tree.get_model()
-        it = model.get_iter(path)
-        self.execute_item(model[it][0], model[it][2])
+    def _on_row_activated(self, _tree, path, _col):
+        it = self.store.get_iter(path)
+        name, item_type = self.store[it][1], self.store[it][2]
+        if item_type == "folder":
+            if self.tree.row_expanded(path):
+                self.tree.collapse_row(path)
+            else:
+                self.tree.expand_row(path, False)
+            return
+        self.execute_item(name, item_type)
 
     def _run_selected(self):
         model, it = self.tree.get_selection().get_selected()
-        if it:
-            self.execute_item(model[it][0], model[it][2])
+        if it and model[it][2] != "folder":
+            self.execute_item(model[it][1], model[it][2])
 
     def execute_item(self, label, item_type):
         item = next((i for i in self.items if i["label"] == label and i["type"] == item_type), None)

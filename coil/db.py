@@ -83,6 +83,10 @@ def init_db():
             ("bootstrap_script",  "Bootstrap"),
             ("bootstrap_smart",   "true"),
         ]
+        for tbl in ("oneliners", "recipes"):
+            cols = [r[1] for r in conn.execute(f"PRAGMA table_info({tbl})").fetchall()]
+            if "pinned" not in cols:
+                conn.execute(f"ALTER TABLE {tbl} ADD COLUMN pinned INTEGER DEFAULT 0")
         for key, value in defaults:
             conn.execute(
                 "INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)",
@@ -153,7 +157,7 @@ def delete_oneliner(name):
 def get_recipes():
     with get_conn() as conn:
         rows = conn.execute(
-            "SELECT r.id, r.name, o.name AS oneliner_name "
+            "SELECT r.id, r.name, r.pinned, o.name AS oneliner_name "
             "FROM recipes r "
             "LEFT JOIN recipe_oneliners ro ON r.id = ro.recipe_id "
             "LEFT JOIN oneliners o ON o.id = ro.oneliner_id "
@@ -163,7 +167,7 @@ def get_recipes():
         for r in rows:
             rid = r["id"]
             if rid not in recipes_map:
-                recipes_map[rid] = {"id": rid, "name": r["name"], "oneliners": []}
+                recipes_map[rid] = {"id": rid, "name": r["name"], "pinned": r["pinned"], "oneliners": []}
             if r["oneliner_name"]:
                 recipes_map[rid]["oneliners"].append(r["oneliner_name"])
         return list(recipes_map.values())
@@ -201,6 +205,14 @@ def delete_recipe(name):
         conn.execute("DELETE FROM recipes WHERE name=?", (name,))
 
 
+def toggle_pin(name, item_type):
+    tbl = "recipes" if item_type == "recipe" else "oneliners"
+    with get_conn() as conn:
+        row = conn.execute(f"SELECT pinned FROM {tbl} WHERE name=?", (name,)).fetchone()
+        if row is not None:
+            new_val = 0 if row["pinned"] else 1
+            conn.execute(f"UPDATE {tbl} SET pinned=? WHERE name=?", (new_val, name))
+
 def get_setting(key):
     with get_conn() as conn:
         row = conn.execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()
@@ -235,12 +247,18 @@ def import_data(path, overwrite=False):
             continue
         save_oneliner(ol["name"], ol["command"], ol.get("category", ""),
                       ol.get("description", ""), overwrite=True)
+        if ol.get("pinned"):
+            with get_conn() as conn:
+                conn.execute("UPDATE oneliners SET pinned=1 WHERE name=?", (ol["name"],))
         added += 1
     for r in data.get("recipes", []):
         if (recipe_exists(r["name"]) and not overwrite) or oneliner_exists(r["name"]):
             skipped += 1
             continue
         save_recipe(r["name"], r.get("oneliners", []), overwrite=True)
+        if r.get("pinned"):
+            with get_conn() as conn:
+                conn.execute("UPDATE recipes SET pinned=1 WHERE name=?", (r["name"],))
         added += 1
     return added, skipped
 
