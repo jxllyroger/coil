@@ -314,7 +314,7 @@ class CoilWindow(Gtk.Window):
         self.sidebar.set_no_show_all(True)
         self.paned.pack1(self.sidebar, resize=False, shrink=False)
 
-        self.search_entry = Gtk.SearchEntry(placeholder_text="Filter playbooks (Ctrl+K)...")
+        self.search_entry = Gtk.SearchEntry(placeholder_text="Filter playbooks...")
         self.search_entry.connect("changed", lambda *_: self.reload_library())
         self.search_entry.connect("activate", self._on_search_activate)
         self.sidebar.pack_start(self.search_entry, False, False, 0)
@@ -725,10 +725,6 @@ class CoilWindow(Gtk.Window):
         shift = bool(event.state & Gdk.ModifierType.SHIFT_MASK)
         if ctrl and not shift and event.keyval in (Gdk.KEY_b, Gdk.KEY_B):
             self.toggle_sidebar()
-            return True
-        if ctrl and not shift and event.keyval in (Gdk.KEY_k, Gdk.KEY_K):
-            self.sidebar.set_visible(True)
-            self.search_entry.grab_focus()
             return True
         if ctrl and shift and event.keyval in (Gdk.KEY_T, Gdk.KEY_t):
             self.add_terminal_tab("local")
