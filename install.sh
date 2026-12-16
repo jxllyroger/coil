@@ -5,6 +5,7 @@ COIL_SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 COIL_DEST="$HOME/.local/share/coil"
 BIN_DIR="$HOME/.local/bin"
 APP_DIR="$HOME/.local/share/applications"
+ICON_DIR="$HOME/.local/share/icons/hicolor/scalable/apps"
 
 SKIP_DEPS=0
 for arg in "$@"; do
@@ -45,7 +46,8 @@ if ! have_deps; then
     exit 1
 fi
 
-mkdir -p "$COIL_DEST" "$BIN_DIR" "$APP_DIR"
+mkdir -p "$COIL_DEST" "$BIN_DIR" "$APP_DIR" "$ICON_DIR"
+cp "$COIL_SRC/coil/assets/coil.svg" "$ICON_DIR/coil.svg"
 cp "$COIL_SRC/main.py" "$COIL_SRC/VERSION" "$COIL_DEST/"
 rm -rf "$COIL_DEST/coil"
 cp -r "$COIL_SRC/coil" "$COIL_DEST/"
@@ -63,7 +65,7 @@ Type=Application
 Name=Coil
 Comment=Sysadmin Terminal & Playbook Workbench
 Exec=python3 $COIL_DEST/main.py
-Icon=utilities-terminal
+Icon=coil
 Terminal=false
 Categories=System;TerminalEmulator;
 DESKTOP

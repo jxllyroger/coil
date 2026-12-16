@@ -83,6 +83,11 @@ def apply_github_update(repo="jxllyroger/coil"):
         dst_pkg = os.path.join(INSTALL_DIR, "coil")
         if os.path.isdir(src_pkg):
             shutil.copytree(src_pkg, dst_pkg, dirs_exist_ok=True)
+        svg_src = os.path.join(dst_pkg, "assets", "coil.svg")
+        if os.path.exists(svg_src):
+            icon_dir = os.path.expanduser("~/.local/share/icons/hicolor/scalable/apps")
+            os.makedirs(icon_dir, exist_ok=True)
+            shutil.copy2(svg_src, os.path.join(icon_dir, "coil.svg"))
     finally:
         shutil.rmtree(tmp_dir, ignore_errors=True)
 

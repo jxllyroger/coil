@@ -120,6 +120,9 @@ class CoilWindow(Gtk.Window):
         super().__init__(title=f"Coil v{get_local_version()}")
         self.set_default_size(1180, 720)
         self.set_position(Gtk.WindowPosition.CENTER)
+        icon_path = os.path.join(os.path.dirname(__file__), "assets", "coil.svg")
+        if os.path.exists(icon_path):
+            self.set_icon_from_file(icon_path)
         self.connect("delete-event", lambda *_: Gtk.main_quit())
         self.connect("key-press-event", self._on_window_key)
 
