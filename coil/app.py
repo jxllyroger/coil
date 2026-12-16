@@ -49,9 +49,10 @@ def resolve_variables_dialog(parent, command):
 
 
 class TerminalTab(Gtk.ScrolledWindow):
-    def __init__(self, cmd=None, cwd=None, on_exit=None):
+    def __init__(self, cmd=None, cwd=None, on_exit=None, on_title_change=None):
         super().__init__()
         self.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        self.custom_title = False
 
         self.vte = Vte.Terminal()
         self.vte.set_scroll_on_output(True)
@@ -61,6 +62,8 @@ class TerminalTab(Gtk.ScrolledWindow):
         self.add(self.vte)
 
         self.vte.connect("key-press-event", self._on_key_press)
+        if on_title_change:
+            self.vte.connect("window-title-changed", lambda v: on_title_change(self, v.get_window_title()))
         if on_exit:
             self.vte.connect("child-exited", lambda *_: on_exit(self))
 
@@ -147,6 +150,11 @@ class CoilWindow(Gtk.Window):
         menu_btn.set_image(Gtk.Image.new_from_icon_name("open-menu-symbolic", Gtk.IconSize.BUTTON))
         menu_btn.set_popover(self._build_menu_popover())
         hb.pack_end(menu_btn)
+
+        self.broadcast_btn = Gtk.ToggleButton(label="Broadcast: OFF")
+        self.broadcast_btn.set_tooltip_text("When ON, playbooks run in ALL open terminal tabs simultaneously")
+        self.broadcast_btn.connect("toggled", self._on_broadcast_toggled)
+        hb.pack_end(self.broadcast_btn)
 
         self.paned = Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL)
         self.paned.set_position(310)
@@ -405,10 +413,22 @@ class CoilWindow(Gtk.Window):
         if cmd is None:
             return
 
-        tab = self.current_terminal()
-        if not tab:
-            tab = self.add_terminal_tab("local")
-        tab.send_command(cmd)
+        if self.broadcast_btn.get_active() and self.notebook.get_n_pages() > 0:
+            for i in range(self.notebook.get_n_pages()):
+                self.notebook.get_nth_page(i).send_command(cmd)
+        else:
+            tab = self.current_terminal()
+            if not tab:
+                tab = self.add_terminal_tab("local")
+            tab.send_command(cmd)
+
+    def _on_broadcast_toggled(self, btn):
+        if btn.get_active():
+            btn.set_label("Broadcast: ON")
+            btn.get_style_context().add_class("destructive-action")
+        else:
+            btn.set_label("Broadcast: OFF")
+            btn.get_style_context().remove_class("destructive-action")
 
     def current_terminal(self):
         idx = self.notebook.get_current_page()
@@ -416,15 +436,49 @@ class CoilWindow(Gtk.Window):
             return None
         return self.notebook.get_nth_page(idx)
 
+    def _on_tab_title_changed(self, tab, raw_title):
+        if tab.custom_title or not raw_title:
+            return
+        clean = raw_title.split(":", 1)[0].strip() or raw_title.strip()
+        if len(clean) > 28:
+            clean = clean[:25] + "..."
+        if hasattr(tab, "title_label"):
+            tab.title_label.set_text(clean)
+
+    def _rename_tab_dialog(self, tab):
+        dlg = Gtk.Dialog(title="Rename Tab", transient_for=self, modal=True)
+        dlg.set_default_size(340, 110)
+        dlg.add_buttons(Gtk.STOCK_CANCEL, Gtk.ResponseType.CANCEL, Gtk.STOCK_OK, Gtk.ResponseType.OK)
+        entry = Gtk.Entry(text=tab.title_label.get_text(), hexpand=True, margin=12)
+        entry.connect("activate", lambda *_: dlg.response(Gtk.ResponseType.OK))
+        dlg.get_content_area().add(entry)
+        dlg.show_all()
+        entry.grab_focus()
+        if dlg.run() == Gtk.ResponseType.OK:
+            new_name = entry.get_text().strip()
+            if new_name:
+                tab.custom_title = True
+                tab.title_label.set_text(new_name)
+            else:
+                tab.custom_title = False
+        dlg.destroy()
+
     def add_terminal_tab(self, title, cmd=None):
-        tab = TerminalTab(cmd=cmd, on_exit=self._close_tab_widget)
+        tab = TerminalTab(cmd=cmd, on_exit=self._close_tab_widget, on_title_change=self._on_tab_title_changed)
 
         tab_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         lbl = Gtk.Label(label=title)
+        tab.title_label = lbl
+
+        ebox = Gtk.EventBox()
+        ebox.add(lbl)
+        ebox.set_tooltip_text("Double-click to rename tab")
+        ebox.connect("button-press-event", lambda _w, ev: self._rename_tab_dialog(tab) if ev.type == Gdk.EventType._2BUTTON_PRESS else False)
+
         btn_close = Gtk.Button.new_from_icon_name("window-close-symbolic", Gtk.IconSize.MENU)
         btn_close.set_relief(Gtk.ReliefStyle.NONE)
         btn_close.connect("clicked", lambda *_: self._close_tab_widget(tab))
-        tab_box.pack_start(lbl, False, False, 0)
+        tab_box.pack_start(ebox, False, False, 0)
         tab_box.pack_start(btn_close, False, False, 0)
         tab_box.show_all()
 
