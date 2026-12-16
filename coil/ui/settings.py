@@ -7,6 +7,7 @@ gi.require_version("Gtk", "3.0")
 from gi.repository import Gtk, GLib
 
 from coil.db import get_setting, save_setting, get_oneliners
+from coil.themes import THEMES
 from coil.updater import get_local_version, check_remote_version, apply_github_update, restart_coil, uninstall_coil
 
 class SettingsWindow(Gtk.Window):
@@ -32,6 +33,15 @@ class SettingsWindow(Gtk.Window):
         tgrid.attach(Gtk.Label(label="Scrollback Lines:", xalign=0), 0, 1, 1, 1)
         self.entry_scroll = Gtk.Entry(hexpand=True, text=get_setting("scrollback_lines") or "10000")
         tgrid.attach(self.entry_scroll, 1, 1, 1, 1)
+
+        tgrid.attach(Gtk.Label(label="Color Theme:", xalign=0), 0, 2, 1, 1)
+        self.combo_theme = Gtk.ComboBoxText(hexpand=True)
+        saved_theme = get_setting("theme") or "Coil Dark"
+        for idx, tname in enumerate(THEMES.keys()):
+            self.combo_theme.append_text(tname)
+            if tname == saved_theme:
+                self.combo_theme.set_active(idx)
+        tgrid.attach(self.combo_theme, 1, 2, 1, 1)
 
         dd_frame = Gtk.Frame(label="Guake / Drop-Down Mode")
         dgrid = Gtk.Grid(row_spacing=10, column_spacing=10, border_width=10)
@@ -103,6 +113,7 @@ class SettingsWindow(Gtk.Window):
     def _save(self, _):
         save_setting("font", self.entry_font.get_text().strip() or "Monospace 11")
         save_setting("scrollback_lines", self.entry_scroll.get_text().strip() or "10000")
+        save_setting("theme", self.combo_theme.get_active_text() or "Coil Dark")
         save_setting("bootstrap_enabled", "true" if self.chk_boot.get_active() else "false")
         save_setting("bootstrap_script", self.combo_boot.get_active_text() or "")
         save_setting("bootstrap_smart", "true" if self.chk_smart.get_active() else "false")

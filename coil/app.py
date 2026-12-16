@@ -15,6 +15,7 @@ from coil.db import (
 )
 from coil.sshconfig import parse_ssh_config
 from coil.updater import get_local_version
+from coil.themes import apply_vte_theme
 
 
 def resolve_variables_dialog(parent, command):
@@ -50,24 +51,28 @@ def resolve_variables_dialog(parent, command):
     return filled
 
 
-class TerminalTab(Gtk.ScrolledWindow):
-    def __init__(self, cmd=None, cwd=None, on_exit=None, on_title_change=None):
+class TerminalPane(Gtk.Frame):
+    def __init__(self, split_tab, cmd=None, cwd=None):
         super().__init__()
-        self.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
-        self.custom_title = False
+        self.split_tab = split_tab
+        self.set_shadow_type(Gtk.ShadowType.ETCHED_IN)
+
+        scroll = Gtk.ScrolledWindow()
+        scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        self.add(scroll)
 
         self.vte = Vte.Terminal()
         self.vte.set_scroll_on_output(True)
         self.vte.set_scroll_on_keystroke(True)
         self.vte.set_mouse_autohide(True)
         self.apply_preferences()
-        self.add(self.vte)
+        scroll.add(self.vte)
 
+        self.vte.connect("focus-in-event", lambda *_: self.split_tab.set_active_pane(self))
         self.vte.connect("key-press-event", self._on_key_press)
-        if on_title_change:
-            self.vte.connect("window-title-changed", lambda v: on_title_change(self, v.get_window_title()))
-        if on_exit:
-            self.vte.connect("child-exited", lambda *_: on_exit(self))
+        self.vte.connect("button-press-event", self._on_button_press)
+        self.vte.connect("window-title-changed", lambda v: self.split_tab.on_pane_title(self, v.get_window_title()))
+        self.vte.connect("child-exited", lambda *_: self.split_tab.close_pane(self))
 
         shell = os.environ.get("SHELL") or "/bin/bash"
         argv = [shell, "-lc", cmd] if cmd else [shell]
@@ -92,12 +97,7 @@ class TerminalTab(Gtk.ScrolledWindow):
         except ValueError:
             lines = 10000
         self.vte.set_scrollback_lines(lines)
-
-        bg = Gdk.RGBA()
-        bg.parse("#111318")
-        fg = Gdk.RGBA()
-        fg.parse("#e5e7eb")
-        self.vte.set_colors(fg, bg, None)
+        apply_vte_theme(self.vte, get_setting("theme") or "Coil Dark")
 
     def _on_key_press(self, _widget, event):
         ctrl_shift = (event.state & (Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.SHIFT_MASK)) == (
@@ -109,12 +109,155 @@ class TerminalTab(Gtk.ScrolledWindow):
         if ctrl_shift and event.keyval in (Gdk.KEY_V, Gdk.KEY_v):
             self.vte.paste_clipboard()
             return True
+        if ctrl_shift and event.keyval in (Gdk.KEY_E, Gdk.KEY_e):
+            self.split_tab.split_pane(self, Gtk.Orientation.HORIZONTAL)
+            return True
+        if ctrl_shift and event.keyval in (Gdk.KEY_O, Gdk.KEY_o):
+            self.split_tab.split_pane(self, Gtk.Orientation.VERTICAL)
+            return True
+        if ctrl_shift and event.keyval in (Gdk.KEY_W, Gdk.KEY_w):
+            self.split_tab.close_pane(self)
+            return True
         return False
 
+    def _on_button_press(self, _widget, event):
+        if event.button != 3:
+            return False
+        menu = Gtk.Menu()
+        items = [
+            ("Copy", lambda: self.vte.copy_clipboard_format(Vte.Format.TEXT)),
+            ("Paste", lambda: self.vte.paste_clipboard()),
+            (None, None),
+            ("Split Right (Ctrl+Shift+E)", lambda: self.split_tab.split_pane(self, Gtk.Orientation.HORIZONTAL)),
+            ("Split Down (Ctrl+Shift+O)", lambda: self.split_tab.split_pane(self, Gtk.Orientation.VERTICAL)),
+            ("Close Split (Ctrl+Shift+W)", lambda: self.split_tab.close_pane(self)),
+        ]
+        for lbl, fn in items:
+            if lbl is None:
+                menu.append(Gtk.SeparatorMenuItem())
+            else:
+                mi = Gtk.MenuItem(label=lbl)
+                mi.connect("activate", lambda *_, cb=fn: cb())
+                menu.append(mi)
+        menu.show_all()
+        menu.popup_at_pointer(event)
+        return True
+
     def send_command(self, text):
-        payload = text.rstrip("\n") + "\n"
+        payload = text.rstrip("
+") + "
+"
         self.vte.feed_child(payload.encode("utf-8"))
         self.vte.grab_focus()
+
+
+class SplitTab(Gtk.Box):
+    def __init__(self, cmd=None, cwd=None, on_exit=None, on_title_change=None):
+        super().__init__(orientation=Gtk.Orientation.VERTICAL)
+        self.on_exit = on_exit
+        self.on_title_change = on_title_change
+        self.custom_title = False
+        self.panes = []
+
+        first = TerminalPane(self, cmd=cmd, cwd=cwd)
+        self.panes.append(first)
+        self.active_pane = first
+        self.pack_start(first, True, True, 0)
+        self._refresh_borders()
+
+    def set_active_pane(self, pane):
+        self.active_pane = pane
+        self._refresh_borders()
+
+    def _refresh_borders(self):
+        multi = len(self.panes) > 1
+        for p in self.panes:
+            ctx = p.get_style_context()
+            if multi and p is self.active_pane:
+                ctx.add_class("suggested-action")
+            else:
+                ctx.remove_class("suggested-action")
+
+    def on_pane_title(self, pane, raw_title):
+        if pane is self.active_pane and self.on_title_change:
+            self.on_title_change(self, raw_title)
+
+    def split_pane(self, target_pane, orientation):
+        parent = target_pane.get_parent()
+        if not parent:
+            return
+        new_pane = TerminalPane(self)
+        self.panes.append(new_pane)
+
+        paned = Gtk.Paned(orientation=orientation)
+        if isinstance(parent, Gtk.Paned):
+            is_first = (parent.get_child1() is target_pane)
+            alloc = target_pane.get_allocation()
+            parent.remove(target_pane)
+            paned.pack1(target_pane, resize=True, shrink=False)
+            paned.pack2(new_pane, resize=True, shrink=False)
+            if is_first:
+                parent.pack1(paned, resize=True, shrink=False)
+            else:
+                parent.pack2(paned, resize=True, shrink=False)
+            paned.set_position((alloc.width if orientation == Gtk.Orientation.HORIZONTAL else alloc.height) // 2)
+        else:
+            alloc = self.get_allocation()
+            self.remove(target_pane)
+            paned.pack1(target_pane, resize=True, shrink=False)
+            paned.pack2(new_pane, resize=True, shrink=False)
+            self.pack_start(paned, True, True, 0)
+            paned.set_position((alloc.width if orientation == Gtk.Orientation.HORIZONTAL else alloc.height) // 2)
+
+        self.show_all()
+        self.set_active_pane(new_pane)
+        new_pane.vte.grab_focus()
+
+    def close_pane(self, pane):
+        if pane not in self.panes:
+            return
+        self.panes.remove(pane)
+        if not self.panes:
+            if self.on_exit:
+                self.on_exit(self)
+            return
+
+        parent = pane.get_parent()
+        if isinstance(parent, Gtk.Paned):
+            sibling = parent.get_child2() if parent.get_child1() is pane else parent.get_child1()
+            parent.remove(pane)
+            if sibling:
+                parent.remove(sibling)
+            grandparent = parent.get_parent()
+            if isinstance(grandparent, Gtk.Paned):
+                is_first = (grandparent.get_child1() is parent)
+                grandparent.remove(parent)
+                if sibling:
+                    if is_first:
+                        grandparent.pack1(sibling, resize=True, shrink=False)
+                    else:
+                        grandparent.pack2(sibling, resize=True, shrink=False)
+            elif grandparent is self:
+                self.remove(parent)
+                if sibling:
+                    self.pack_start(sibling, True, True, 0)
+
+        self.active_pane = self.panes[-1]
+        self._refresh_borders()
+        self.show_all()
+        self.active_pane.vte.grab_focus()
+
+    def apply_preferences(self):
+        for p in self.panes:
+            p.apply_preferences()
+
+    def send_command(self, text):
+        if self.active_pane:
+            self.active_pane.send_command(text)
+
+    @property
+    def vte(self):
+        return self.active_pane.vte
 
 
 class CoilWindow(Gtk.Window):
@@ -431,7 +574,9 @@ class CoilWindow(Gtk.Window):
 
         if self.broadcast_btn.get_active() and self.notebook.get_n_pages() > 0:
             for i in range(self.notebook.get_n_pages()):
-                self.notebook.get_nth_page(i).send_command(cmd)
+                split_tab = self.notebook.get_nth_page(i)
+                for pane in split_tab.panes:
+                    pane.send_command(cmd)
         else:
             tab = self.current_terminal()
             if not tab:
@@ -480,7 +625,7 @@ class CoilWindow(Gtk.Window):
         dlg.destroy()
 
     def add_terminal_tab(self, title, cmd=None):
-        tab = TerminalTab(cmd=cmd, on_exit=self._close_tab_widget, on_title_change=self._on_tab_title_changed)
+        tab = SplitTab(cmd=cmd, on_exit=self._close_tab_widget, on_title_change=self._on_tab_title_changed)
 
         tab_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         lbl = Gtk.Label(label=title)
