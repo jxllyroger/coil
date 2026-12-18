@@ -108,10 +108,14 @@ struct AppState {
     search_entry: gtk::SearchEntry,
     store: gtk::TreeStore,
     tree: gtk::TreeView,
+    ssh_sidebar: gtk::Box,
+    ssh_search: gtk::SearchEntry,
+    ssh_store: gtk::ListStore,
     notebook: gtk::Notebook,
     broadcast_btn: gtk::ToggleButton,
     tabs: RefCell<Vec<Rc<SplitTab>>>,
     sidebar_open: Cell<bool>,
+    ssh_sidebar_open: Cell<bool>,
     dropdown_active: Cell<bool>,
 }
 
@@ -163,60 +167,31 @@ impl AppState {
         }
     }
 
-    fn populate_menu(
-        self: &Rc<Self>,
-        pbox: &gtk::Box,
-        pop: &gtk::Popover,
-        refresh_ssh: &Rc<dyn Fn()>,
-        refresh_set: &Rc<dyn Fn()>,
-    ) {
-        for w in pbox.children() {
-            pbox.remove(&w);
-        }
-
-        let hosts = parse_ssh_config();
-        let concrete: Vec<_> = hosts
-            .into_iter()
-            .filter(|h| !h.host.contains('*') && !h.host.contains('?'))
-            .collect();
-
-        if !concrete.is_empty() {
-            let hdr = gtk::Label::new(Some("SSH Hosts"));
-            hdr.set_xalign(0.0);
-            hdr.style_context().add_class("dim-label");
-            pbox.pack_start(&hdr, false, false, 2);
-
-            for h in concrete {
-                let b = gtk::ModelButton::new();
-                gtk::prelude::ButtonExt::set_label(&b, &h.host);
-                let (p, st_weak, host_name) = (pop.clone(), Rc::downgrade(self), h.host.clone());
-                b.connect_clicked(move |_| {
-                    p.popdown();
-                    if let Some(st) = st_weak.upgrade() {
-                        st.add_terminal_tab(&host_name, Some(&format!("ssh {host_name}")));
-                    }
-                });
-                pbox.pack_start(&b, false, false, 0);
+    fn reload_ssh_sidebar(&self) {
+        let q = self.ssh_search.text().trim().to_lowercase();
+        self.ssh_store.clear();
+        for h in parse_ssh_config() {
+            if h.host.contains('*') || h.host.contains('?') {
+                continue;
             }
-            pbox.pack_start(&gtk::Separator::new(gtk::Orientation::Horizontal), false, false, 4);
+            let user = h.options.iter().find(|(k, _)| k.eq_ignore_ascii_case("user")).map(|(_, v)| v.as_str()).unwrap_or("");
+            let hostname = h.options.iter().find(|(k, _)| k.eq_ignore_ascii_case("hostname")).map(|(_, v)| v.as_str()).unwrap_or(&h.host);
+            let detail = if user.is_empty() { hostname.to_string() } else { format!("{user}@{hostname}") };
+            if !q.is_empty()
+                && !h.host.to_lowercase().contains(&q)
+                && !detail.to_lowercase().contains(&q)
+            {
+                continue;
+            }
+            let markup = format!("▸ {}", glib::markup_escape_text(&h.host));
+            let esc_tip = glib::markup_escape_text(&detail);
+            let it = self.ssh_store.append();
+            self.ssh_store.set(&it, &[
+                (0, &markup),
+                (1, &h.host),
+                (2, &esc_tip.as_str()),
+            ]);
         }
-
-        let nav_items: &[(&str, &str, &Rc<dyn Fn()>)] = &[
-            ("SSH Config Manager", "ssh", refresh_ssh),
-            ("Settings", "settings", refresh_set),
-        ];
-        for (lbl, target, ref_fn) in nav_items {
-            let b = gtk::ModelButton::new();
-            gtk::prelude::ButtonExt::set_label(&b, lbl);
-            let (p, s, t, rf) = (pop.clone(), self.stack.clone(), target.to_string(), (*ref_fn).clone());
-            b.connect_clicked(move |_| {
-                p.popdown();
-                rf();
-                s.set_visible_child_name(&t);
-            });
-            pbox.pack_start(&b, false, false, 0);
-        }
-        pbox.show_all();
     }
 
     fn apply_dropdown_mode(&self, force: bool) {
@@ -263,6 +238,7 @@ impl AppState {
         if realized && enabled != was_active {
             self.win.show_all();
             self.sidebar.set_visible(self.sidebar_open.get());
+            self.ssh_sidebar.set_visible(self.ssh_sidebar_open.get());
             self.win.present();
         }
     }
@@ -276,6 +252,7 @@ impl AppState {
             }
             self.win.show_all();
             self.sidebar.set_visible(self.sidebar_open.get());
+            self.ssh_sidebar.set_visible(self.ssh_sidebar_open.get());
             self.win.present();
             if let Some(t) = self.current_tab() {
                 t.focus_active();
@@ -288,6 +265,13 @@ impl AppState {
         self.sidebar_open.set(next);
         self.sidebar.set_visible(next);
         save_setting("sidebar_visible", if next { "true" } else { "false" });
+    }
+
+    fn toggle_ssh_sidebar(&self) {
+        let next = !self.ssh_sidebar.is_visible();
+        self.ssh_sidebar_open.set(next);
+        self.ssh_sidebar.set_visible(next);
+        save_setting("ssh_sidebar_visible", if next { "true" } else { "false" });
     }
 }
 
@@ -593,24 +577,63 @@ fn main() {
 
     let notebook = gtk::Notebook::new();
     notebook.set_scrollable(true);
-    let menu_btn = gtk::MenuButton::new();
-    menu_btn.set_relief(gtk::ReliefStyle::None);
-    menu_btn.set_tooltip_text(Some("Manage & Settings"));
-    menu_btn.set_image(Some(&gtk::Image::from_icon_name(Some("open-menu-symbolic"), gtk::IconSize::Button)));
+    let btn_ssh_sidebar = gtk::Button::from_icon_name(Some("open-menu-symbolic"), gtk::IconSize::Button);
+    btn_ssh_sidebar.set_relief(gtk::ReliefStyle::None);
+    btn_ssh_sidebar.set_tooltip_text(Some("Toggle SSH Hosts Sidebar (Ctrl+Shift+H)"));
     notebook.set_action_widget(&btn_sidebar, gtk::PackType::Start);
 
-    menu_btn.show_all();
-    notebook.set_action_widget(&menu_btn, gtk::PackType::End);
+    btn_ssh_sidebar.show_all();
+    notebook.set_action_widget(&btn_ssh_sidebar, gtk::PackType::End);
 
     let plus_page = gtk::Box::new(gtk::Orientation::Vertical, 0);
     plus_page.show_all();
     btn_new_tab.show_all();
     notebook.append_page(&plus_page, Some(&btn_new_tab));
-    paned.pack2(&notebook, true, false);
+
+    let right_paned = gtk::Paned::new(gtk::Orientation::Horizontal);
+    right_paned.pack1(&notebook, true, false);
+
+    let ssh_sidebar = gtk::Box::new(gtk::Orientation::Vertical, 6);
+    ssh_sidebar.set_border_width(8);
+    ssh_sidebar.set_size_request(250, -1);
+    ssh_sidebar.set_no_show_all(true);
+
+    let ssh_search = gtk::SearchEntry::builder().placeholder_text("Filter SSH hosts...").build();
+    ssh_sidebar.pack_start(&ssh_search, false, false, 0);
+
+    let ssh_store = gtk::ListStore::new(&[
+        String::static_type(),
+        String::static_type(),
+        String::static_type(),
+    ]);
+    let ssh_tree = gtk::TreeView::with_model(&ssh_store);
+    ssh_tree.set_headers_visible(false);
+    ssh_tree.set_tooltip_column(2);
+    let scol = gtk::TreeViewColumn::new();
+    let scell = gtk::CellRendererText::new();
+    scell.set_property("ellipsize", gtk::pango::EllipsizeMode::End);
+    gtk::prelude::TreeViewColumnExt::pack_start(&scol, &scell, true);
+    gtk::prelude::TreeViewColumnExt::add_attribute(&scol, &scell, "markup", 0);
+    ssh_tree.append_column(&scol);
+
+    let sscroll = gtk::ScrolledWindow::builder().vexpand(true).build();
+    sscroll.add(&ssh_tree);
+    ssh_sidebar.pack_start(&sscroll, true, true, 0);
+
+    let sbar = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    let btn_ssh_cfg = gtk::Button::with_label("SSH Config");
+    let btn_settings = gtk::Button::with_label("Settings");
+    sbar.pack_start(&btn_ssh_cfg, true, true, 0);
+    sbar.pack_start(&btn_settings, true, true, 0);
+    ssh_sidebar.pack_start(&sbar, false, false, 0);
+
+    right_paned.pack2(&ssh_sidebar, false, false);
+    paned.pack2(&right_paned, true, false);
 
     stack.add_named(&paned, "terminal");
 
     let sb_open = get_setting("sidebar_visible").as_deref().unwrap_or("true") == "true";
+    let ssh_sb_open = get_setting("ssh_sidebar_visible").as_deref().unwrap_or("false") == "true";
     let state = Rc::new(AppState {
         win: win.clone(),
         stack: stack.clone(),
@@ -618,10 +641,14 @@ fn main() {
         search_entry: search_entry.clone(),
         store: store.clone(),
         tree: tree.clone(),
+        ssh_sidebar: ssh_sidebar.clone(),
+        ssh_search: ssh_search.clone(),
+        ssh_store: ssh_store.clone(),
         notebook: notebook.clone(),
         broadcast_btn: broadcast_btn.clone(),
         tabs: RefCell::new(Vec::new()),
         sidebar_open: Cell::new(sb_open),
+        ssh_sidebar_open: Cell::new(ssh_sb_open),
         dropdown_active: Cell::new(false),
     });
 
@@ -647,20 +674,9 @@ fn main() {
     });
     stack.add_named(&rec_view, "recipes");
 
-    let pop = gtk::Popover::new(Some(&menu_btn));
-    let pbox = gtk::Box::new(gtk::Orientation::Vertical, 4);
-    pbox.set_border_width(8);
-    pop.add(&pbox);
-    menu_btn.set_popover(Some(&pop));
-
-    let menu_refresh: Rc<RefCell<Option<Rc<dyn Fn()>>>> = Rc::new(RefCell::new(None));
     let (ssh_view, refresh_ssh) = build_ssh_view(&win, go_back.clone(), {
-        let mr = menu_refresh.clone();
-        Rc::new(move || {
-            if let Some(f) = mr.borrow().as_ref() {
-                f();
-            }
-        })
+        let st = state.clone();
+        Rc::new(move || st.reload_ssh_sidebar())
     });
     stack.add_named(&ssh_view, "ssh");
 
@@ -683,17 +699,29 @@ fn main() {
         },
     );
     stack.add_named(&set_view, "settings");
+    { let st = state.clone(); btn_ssh_sidebar.connect_clicked(move |_| st.toggle_ssh_sidebar()); }
+    { let (st, rf) = (state.clone(), refresh_ssh.clone()); btn_ssh_cfg.connect_clicked(move |_| { rf(); st.stack.set_visible_child_name("ssh"); }); }
+    { let (st, rf) = (state.clone(), refresh_set.clone()); btn_settings.connect_clicked(move |_| { rf(); st.stack.set_visible_child_name("settings"); }); }
+    { let st = state.clone(); ssh_search.connect_changed(move |_| st.reload_ssh_sidebar()); }
     {
-        let (st, pb, pp, rs, rset) = (
-            state.clone(),
-            pbox.clone(),
-            pop.clone(),
-            refresh_ssh.clone(),
-            refresh_set.clone(),
-        );
-        let rebuild: Rc<dyn Fn()> = Rc::new(move || st.populate_menu(&pb, &pp, &rs, &rset));
-        rebuild();
-        *menu_refresh.borrow_mut() = Some(rebuild);
+        let st = state.clone();
+        ssh_search.connect_activate(move |_| {
+            if let Some(it) = st.ssh_store.iter_first() {
+                if let Ok(Some(host)) = st.ssh_store.value(&it, 1).get::<Option<String>>() {
+                    st.add_terminal_tab(&host, Some(&format!("ssh {host}")));
+                }
+            }
+        });
+    }
+    {
+        let st = state.clone();
+        ssh_tree.connect_row_activated(move |_, path, _| {
+            if let Some(it) = st.ssh_store.iter(path) {
+                if let Ok(Some(host)) = st.ssh_store.value(&it, 1).get::<Option<String>>() {
+                    st.add_terminal_tab(&host, Some(&format!("ssh {host}")));
+                }
+            }
+        });
     }
 
     { let st = state.clone(); btn_sidebar.connect_clicked(move |_| st.toggle_sidebar()); }
@@ -787,20 +815,28 @@ fn main() {
                     Some(',') => { rf(); st.stack.set_visible_child_name("settings"); return glib::Propagation::Stop; }
                     _ => {}
                 }
-            } else if ctrl && shift && ev.keyval().to_unicode().map(|c| c.to_ascii_uppercase()) == Some('T') {
-                st.add_terminal_tab("local", None);
-                return glib::Propagation::Stop;
+            } else if ctrl && shift {
+                match ev.keyval().to_unicode().map(|c| c.to_ascii_uppercase()) {
+                    Some('T') => { st.add_terminal_tab("local", None); return glib::Propagation::Stop; }
+                    Some('H') => { st.toggle_ssh_sidebar(); return glib::Propagation::Stop; }
+                    _ => {}
+                }
             }
             glib::Propagation::Proceed
         });
     }
 
     state.reload_library();
+    state.reload_ssh_sidebar();
     state.add_terminal_tab("local", None);
     for child in sidebar.children() {
         child.show_all();
     }
+    for child in ssh_sidebar.children() {
+        child.show_all();
+    }
     sidebar.set_visible(sb_open);
+    ssh_sidebar.set_visible(ssh_sb_open);
     state.apply_dropdown_mode(force_dropdown);
     start_ipc_listener(&state);
     hotkey::reload_x11_hotkey(|| { let _ = send_ipc("TOGGLE"); });
@@ -808,6 +844,7 @@ fn main() {
     if !start_hidden {
         win.show_all();
         sidebar.set_visible(state.sidebar_open.get());
+        ssh_sidebar.set_visible(state.ssh_sidebar_open.get());
     }
 
 
