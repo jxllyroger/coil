@@ -521,7 +521,7 @@ fn main() {
 
 
 
-    let btn_sidebar = gtk::Button::from_icon_name(Some("view-list-symbolic"), gtk::IconSize::Button);
+    let btn_sidebar = gtk::Button::from_icon_name(Some("starred-symbolic"), gtk::IconSize::Button);
     btn_sidebar.set_relief(gtk::ReliefStyle::None);
     btn_sidebar.set_tooltip_text(Some("Toggle Playbook Sidebar (Ctrl+B)"));
     btn_sidebar.show_all();
@@ -577,12 +577,11 @@ fn main() {
 
     let notebook = gtk::Notebook::new();
     notebook.set_scrollable(true);
-    let btn_ssh_sidebar = gtk::Button::from_icon_name(Some("open-menu-symbolic"), gtk::IconSize::Button);
+    let btn_ssh_sidebar = gtk::Button::from_icon_name(Some("view-list-symbolic"), gtk::IconSize::Button);
     btn_ssh_sidebar.set_relief(gtk::ReliefStyle::None);
     btn_ssh_sidebar.set_tooltip_text(Some("Toggle SSH Hosts Sidebar (Ctrl+Shift+H)"));
-    notebook.set_action_widget(&btn_sidebar, gtk::PackType::Start);
-
     btn_ssh_sidebar.show_all();
+    notebook.set_action_widget(&btn_sidebar, gtk::PackType::Start);
     notebook.set_action_widget(&btn_ssh_sidebar, gtk::PackType::End);
 
     let plus_page = gtk::Box::new(gtk::Orientation::Vertical, 0);
