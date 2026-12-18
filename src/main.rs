@@ -126,18 +126,12 @@ impl AppState {
 
     fn add_terminal_tab(self: &Rc<Self>, title: &str, cmd: Option<&str>) -> Rc<SplitTab> {
         let state_weak = Rc::downgrade(self);
-        let state_weak2 = Rc::downgrade(self);
         let tab = SplitTab::new(
             title,
             cmd,
             Box::new(move |closing| {
                 if let Some(st) = state_weak.upgrade() {
                     st.close_tab(closing);
-                }
-            }),
-            Box::new(move |target| {
-                if let Some(st) = state_weak2.upgrade() {
-                    st.execute_by_name(target);
                 }
             }),
         );
@@ -181,13 +175,7 @@ impl AppState {
                 let host_name = h.host.clone();
                 item.connect_activate(move |_| {
                     if let Some(st) = st_weak.upgrade() {
-                        let tab = st.add_terminal_tab(&host_name, Some(&format!("ssh {host_name}")));
-                        let tw = Rc::downgrade(&tab);
-                        glib::timeout_add_local_once(Duration::from_millis(900), move || {
-                            if let Some(t) = tw.upgrade() {
-                                t.send_command(" coil() { printf '\\033]7777;coil;%s\\007' \"$*\"; }");
-                            }
-                        });
+                        st.add_terminal_tab(&host_name, Some(&format!("ssh {host_name}")));
                     }
                 });
                 menu.append(&item);
@@ -431,7 +419,13 @@ impl AppState {
         };
 
         let Some(cmd) = raw_cmd else { return };
-        let cmd = apply_bootstrap(&cmd);
+        let already_boot = self.current_tab().map(|t| t.is_active_bootstrapped()).unwrap_or(false);
+        let cmd = if already_boot { cmd } else { apply_bootstrap(&cmd) };
+        if cmd.contains("PANEL=") {
+            if let Some(t) = self.current_tab() {
+                t.set_active_bootstrapped(true);
+            }
+        }
         let Some(final_cmd) = resolve_variables_dialog(&self.win, &cmd) else { return };
 
         if self.broadcast_btn.is_active() && !self.tabs.borrow().is_empty() {
@@ -494,11 +488,6 @@ fn main() {
             if send_ipc(&format!("RUN:{target}")) {
                 return;
             }
-        }
-    } else if args.len() > 1 && !args[1].starts_with("--") {
-        let target = args[1..].join(" ");
-        if send_ipc(&format!("RUN:{target}")) {
-            return;
         }
     }
 

@@ -4,15 +4,9 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
 
 const DEFAULT_LIBRARY: &str = include_str!("../assets/default_library.json");
 
-const STD_ENV: &[&str] = &[
-    "HOME", "PATH", "USER", "LOGNAME", "PWD", "OLDPWD", "SHELL", "TERM", "LANG",
-    "LC_ALL", "HOSTNAME", "TMPDIR", "UID", "EUID", "PPID", "IFS", "PS1", "DISPLAY",
-    "EDITOR", "RANDOM", "SECONDS", "LINENO",
-];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Oneliner {
@@ -446,6 +440,14 @@ fn uses_bootstrap_vars(command: &str, bootstrap_cmd: &str) -> bool {
 }
 
 pub fn apply_bootstrap(command: &str) -> String {
+    let boot_name = get_setting("bootstrap_script").unwrap_or_default();
+    if !boot_name.trim().is_empty() {
+        if let Some(b) = get_oneliners().into_iter().find(|o| o.name == boot_name.trim()) {
+            if command.trim() == b.command.trim() {
+                return command.to_string();
+            }
+        }
+    }
 if get_setting("bootstrap_enabled").as_deref() != Some("true") {
 return command.to_string();
 }

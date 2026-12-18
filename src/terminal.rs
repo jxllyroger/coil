@@ -11,6 +11,7 @@ use vte::{Format, PtyFlags, Terminal, TerminalExt};
 
 pub struct TerminalPane {
     pub frame: gtk::Frame,
+    pub bootstrapped: Cell<bool>,
     pub vte: Terminal,
     pub font_scale: Rc<Cell<f64>>,
 }
@@ -33,6 +34,7 @@ impl TerminalPane {
 
         let pane = Rc::new(Self {
             frame,
+            bootstrapped: Cell::new(false),
             vte,
             font_scale: Rc::new(Cell::new(1.0)),
         });
@@ -202,38 +204,6 @@ impl TerminalPane {
             });
         }
 
-        {
-            let tw = Rc::downgrade(split_tab);
-            let osc_buf = Rc::new(RefCell::new(String::new()));
-            pane.vte.connect_commit(move |_, text, _| {
-                let mut buf = osc_buf.borrow_mut();
-                buf.push_str(text);
-                while let Some(start) = buf.find("\x1b]7777;coil;") {
-                    let rest = &buf[start + 12..];
-                    if let Some(end) = rest.find('\x07') {
-                        let target = rest[..end].trim().to_string();
-                        buf.drain(..start + 12 + end + 1);
-                        if !target.is_empty() {
-                            if let Some(t) = tw.upgrade() {
-                                let tw2 = Rc::downgrade(&t);
-                                glib::idle_add_local_once(move || {
-                                    if let Some(tab) = tw2.upgrade() {
-                                        tab.trigger_osc(&target);
-                                    }
-                                });
-                            }
-                        }
-                    } else {
-                        break;
-                    }
-                }
-                if buf.len() > 2048 {
-                    let keep = buf.len() - 512;
-                    buf.drain(..keep);
-                }
-            });
-        }
-
         let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/bash".to_string());
         let home = dirs::home_dir().unwrap_or_else(|| std::path::PathBuf::from("/"));
         let work_dir = cwd.unwrap_or_else(|| home.to_str().unwrap_or("/"));
@@ -285,7 +255,6 @@ pub struct SplitTab {
     pub panes: RefCell<Vec<Rc<TerminalPane>>>,
     pub active_pane: RefCell<Option<Rc<TerminalPane>>>,
     on_exit: RefCell<Option<Box<dyn Fn(&Rc<SplitTab>)>>>,
-    on_osc: RefCell<Option<Box<dyn Fn(&str)>>>,
 }
 
 impl SplitTab {
@@ -293,7 +262,6 @@ impl SplitTab {
         title: &str,
         cmd: Option<&str>,
         on_exit: Box<dyn Fn(&Rc<SplitTab>)>,
-        on_osc: Box<dyn Fn(&str)>,
     ) -> Rc<Self> {
         let container = gtk::Box::new(gtk::Orientation::Vertical, 0);
         let title_label = gtk::Label::new(Some(title));
@@ -305,7 +273,6 @@ impl SplitTab {
             panes: RefCell::new(Vec::new()),
             active_pane: RefCell::new(None),
             on_exit: RefCell::new(Some(on_exit)),
-            on_osc: RefCell::new(Some(on_osc)),
         });
 
         let first = TerminalPane::new(&tab, cmd, None);
@@ -382,15 +349,25 @@ impl SplitTab {
         tab_box
     }
 
+    pub fn is_active_bootstrapped(&self) -> bool {
+        self.active_pane.borrow().as_ref().map(|p| p.bootstrapped.get()).unwrap_or(false)
+    }
+
+    pub fn set_active_bootstrapped(&self, val: bool) {
+        if let Some(p) = self.active_pane.borrow().as_ref() {
+            p.bootstrapped.set(val);
+        }
+    }
+
     pub fn set_active_pane(&self, pane: &Rc<TerminalPane>) {
-        *self.active_pane.borrow_mut() = Some(pane.clone());
+        if let Ok(mut ap) = self.active_pane.try_borrow_mut() { *ap = Some(pane.clone()); }
         self.refresh_borders();
     }
 
     fn refresh_borders(&self) {
         let panes = self.panes.borrow();
         let multi = panes.len() > 1;
-        let active_ptr = self.active_pane.borrow().as_ref().map(Rc::as_ptr);
+        let active_ptr = self.active_pane.borrow().clone().as_ref().map(Rc::as_ptr);
         for p in panes.iter() {
             let ctx = p.frame.style_context();
             if multi && active_ptr == Some(Rc::as_ptr(p)) {
@@ -526,7 +503,7 @@ impl SplitTab {
     }
 
     pub fn send_command(&self, text: &str) {
-        if let Some(ref p) = *self.active_pane.borrow() {
+        if let Some(p) = self.active_pane.borrow().clone() {
             p.send_command(text);
         }
     }
@@ -534,12 +511,6 @@ impl SplitTab {
     pub fn broadcast_command(&self, text: &str) {
         for p in self.panes.borrow().iter() {
             p.send_command(text);
-        }
-    }
-
-    pub fn trigger_osc(&self, name: &str) {
-        if let Some(cb) = self.on_osc.borrow().as_ref() {
-            cb(name);
         }
     }
 
