@@ -245,7 +245,7 @@ impl AppState {
     }
 
     fn toggle_visor(&self) {
-        if self.win.is_visible() && self.win.is_active() {
+        if self.win.is_visible() {
             self.win.hide();
         } else {
             if self.dropdown_active.get() {

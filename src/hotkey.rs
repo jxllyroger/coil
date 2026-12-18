@@ -78,7 +78,7 @@ where
     }
 
     std::thread::spawn(move || {
-        let Ok((conn, screen_num)) = x11rb::connect(None) else { return };
+        let Ok((conn, screen_num)) = x11rb::connect(None) else { eprintln!("[coil] X11 connect failed"); return };
         let root = conn.setup().roots[screen_num].root;
         let min_kc = conn.setup().min_keycode;
         let max_kc = conn.setup().max_keycode;
@@ -108,14 +108,11 @@ where
             u16::from(ModMask::LOCK) | u16::from(ModMask::M2),
         ];
         for extra in lock_masks {
-            let _ = conn.grab_key(
-                false,
-                root,
-                ModMask::from(mods | extra),
-                kc,
-                GrabMode::ASYNC,
-                GrabMode::ASYNC,
-            );
+            if let Ok(ck) = conn.grab_key(true, root, ModMask::from(mods | extra), kc, GrabMode::ASYNC, GrabMode::ASYNC) {
+                if extra == 0 {
+                    if let Err(e) = ck.check() { eprintln!("[coil] X11 grab_key({hk_str}) failed (already grabbed by WM?): {e:?}"); }
+                }
+            }
         }
         let _ = conn.flush();
 
