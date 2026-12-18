@@ -1,4 +1,5 @@
 mod db;
+mod hotkey;
 mod sshconfig;
 mod terminal;
 mod themes;
@@ -634,6 +635,7 @@ fn main() {
         let st = state.clone();
         Rc::new(move || {
             st.apply_dropdown_mode(false);
+            hotkey::reload_x11_hotkey(|| { let _ = send_ipc("TOGGLE"); });
             for t in st.tabs.borrow().iter() {
                 t.apply_preferences();
             }
@@ -851,6 +853,7 @@ fn main() {
     sidebar.set_visible(sb_open);
     state.apply_dropdown_mode(force_dropdown);
     start_ipc_listener(&state);
+    hotkey::reload_x11_hotkey(|| { let _ = send_ipc("TOGGLE"); });
 
     if !start_hidden {
         win.show_all();

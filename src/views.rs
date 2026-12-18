@@ -69,6 +69,10 @@ pub fn build_settings_view(
     let entry_dd_h = gtk::Entry::builder().hexpand(true).build();
     dgrid.attach(&entry_dd_h, 1, 1, 1, 1);
 
+    dgrid.attach(&gtk::Label::builder().label("Toggle Hotkey (X11):").xalign(0.0).build(), 0, 2, 1, 1);
+    let entry_dd_hk = gtk::Entry::builder().hexpand(true).placeholder_text("F12, Ctrl+grave, Alt+space...").build();
+    dgrid.attach(&entry_dd_hk, 1, 2, 1, 1);
+
     let boot_frame = gtk::Frame::new(Some("Bootstrap Pre-Script"));
     let bgrid = gtk::Grid::new();
     bgrid.set_row_spacing(10);
@@ -100,6 +104,7 @@ pub fn build_settings_view(
         let ct = combo_theme.clone();
         let cdd = chk_dd.clone();
         let edh = entry_dd_h.clone();
+        let edhk = entry_dd_hk.clone();
         let cb = chk_boot.clone();
         let cmb = combo_boot.clone();
         let cs = chk_smart.clone();
@@ -115,6 +120,7 @@ pub fn build_settings_view(
             }
             cdd.set_active(get_setting("dropdown_mode").as_deref() == Some("true"));
             edh.set_text(&get_setting("dropdown_height").unwrap_or_else(|| "50".to_string()));
+            edhk.set_text(&get_setting("dropdown_hotkey").unwrap_or_else(|| "F12".to_string()));
             cb.set_active(get_setting("bootstrap_enabled").as_deref() == Some("true"));
             cs.set_active(get_setting("bootstrap_smart").as_deref().unwrap_or("true") == "true");
 
@@ -142,6 +148,8 @@ pub fn build_settings_view(
         save_setting("dropdown_mode", if chk_dd.is_active() { "true" } else { "false" });
         let ddh = entry_dd_h.text().trim().to_string();
         save_setting("dropdown_height", if ddh.is_empty() { "50" } else { &ddh });
+        let ddhk = entry_dd_hk.text().trim().to_string();
+        save_setting("dropdown_hotkey", if ddhk.is_empty() { "F12" } else { &ddhk });
         save_setting("bootstrap_enabled", if chk_boot.is_active() { "true" } else { "false" });
         let bscript = combo_boot.active_text().map(|s| s.to_string()).unwrap_or_default();
         save_setting("bootstrap_script", &bscript);
