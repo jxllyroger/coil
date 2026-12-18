@@ -427,31 +427,24 @@ added += 1;
 }
 Ok((added, skipped))
 }
-fn uses_bootstrap_vars(command: &str, boot_cmd: &str) -> bool {
-static USE_RE: OnceLock<Regex> = OnceLock::new();
-static ASSIGN_RE: OnceLock<Regex> = OnceLock::new();
-let use_re = USE_RE.get_or_init(|| Regex::new(r"${?([A-Z_][A-Z0-9_])").unwrap());
-let assign_re = ASSIGN_RE.get_or_init(|| Regex::new(r"(?m)(?:^|[^A-Za-z0-9_$])([A-Z_][A-Z0-9_])=").unwrap());
-let std: HashSet<&str> = STD_ENV.iter().copied().collect();
-let used: HashSet<&str> = use_re
-.captures_iter(command)
-.filter_map(|c| c.get(1).map(|m| m.as_str()))
-.filter(|v| !std.contains(v))
-.collect();
-if used.is_empty() {
-return false;
+fn uses_bootstrap_vars(command: &str, bootstrap_cmd: &str) -> bool {
+    let assign_re = Regex::new(r"(?m)^\s*(?:export\s+)?([A-Z][A-Z0-9_]{2,})=").unwrap();
+    let mut provided = HashSet::new();
+    for cap in assign_re.captures_iter(bootstrap_cmd) {
+        provided.insert(cap[1].to_string());
+    }
+    if provided.is_empty() {
+        return false;
+    }
+    let use_re = Regex::new(r"\$\{?([A-Z][A-Z0-9_]{2,})\b").unwrap();
+    for cap in use_re.captures_iter(command) {
+        if provided.contains(&cap[1]) {
+            return true;
+        }
+    }
+    false
 }
-let defined: HashSet<&str> = assign_re
-.captures_iter(boot_cmd)
-.filter_map(|c| c.get(1).map(|m| m.as_str()))
-.filter(|v| !std.contains(v))
-.collect();
-if defined.is_empty() {
-true
-} else {
-!used.is_disjoint(&defined)
-}
-}
+
 pub fn apply_bootstrap(command: &str) -> String {
 if get_setting("bootstrap_enabled").as_deref() != Some("true") {
 return command.to_string();
