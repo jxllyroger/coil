@@ -1,4 +1,4 @@
-use crate::db::{
+use crate::db::{export_json_file, import_json_file, 
     delete_oneliner, delete_recipe, get_oneliners, get_recipes, get_setting, oneliner_exists,
     recipe_exists, recipes_using, save_oneliner, save_recipe, save_setting,
 };
@@ -24,8 +24,10 @@ fn make_view_header(title: &str, on_back: Rc<dyn Fn()>) -> gtk::Box {
 }
 
 pub fn build_settings_view(
+    parent_win: &gtk::Window,
     on_back: Rc<dyn Fn()>,
     on_applied: Rc<dyn Fn()>,
+    on_library_changed: Rc<dyn Fn()>,
 ) -> (gtk::Box, Rc<dyn Fn()>) {
     let root = gtk::Box::new(gtk::Orientation::Vertical, 12);
     root.set_border_width(16);
@@ -91,6 +93,67 @@ pub fn build_settings_view(
     let chk_smart =
         gtk::CheckButton::with_label("Smart Mode (only inject when command uses $ENV_VARS)");
     bgrid.attach(&chk_smart, 0, 2, 2, 1);
+
+    let lib_frame = gtk::Frame::new(Some("Playbook Library (JSON)"));
+    let lbox = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    lbox.set_border_width(12);
+    let btn_imp = gtk::Button::with_label("Import Library (JSON)...");
+    let btn_exp = gtk::Button::with_label("Export Library (JSON)...");
+    lbox.pack_start(&btn_imp, false, false, 0);
+    lbox.pack_start(&btn_exp, false, false, 0);
+    lib_frame.add(&lbox);
+    root.pack_start(&lib_frame, false, false, 0);
+
+    {
+        let (w, chg) = (parent_win.clone(), on_library_changed.clone());
+        btn_imp.connect_clicked(move |_| {
+            let dlg = gtk::FileChooserDialog::with_buttons(
+                Some("Import Library"),
+                Some(&w),
+                gtk::FileChooserAction::Open,
+                &[("Cancel", gtk::ResponseType::Cancel), ("Open", gtk::ResponseType::Ok)],
+            );
+            if dlg.run() == gtk::ResponseType::Ok {
+                if let Some(path) = dlg.filename() {
+                    if let Ok((_, skipped)) = import_json_file(&path, false) {
+                        if skipped > 0 {
+                            let q = gtk::MessageDialog::new(
+                                Some(&w),
+                                gtk::DialogFlags::MODAL,
+                                gtk::MessageType::Question,
+                                gtk::ButtonsType::YesNo,
+                                &format!("Replace {skipped} existing item(s)?"),
+                            );
+                            if q.run() == gtk::ResponseType::Yes {
+                                let _ = import_json_file(&path, true);
+                            }
+                            q.close();
+                        }
+                        chg();
+                    }
+                }
+            }
+            dlg.close();
+        });
+    }
+    {
+        let w = parent_win.clone();
+        btn_exp.connect_clicked(move |_| {
+            let dlg = gtk::FileChooserDialog::with_buttons(
+                Some("Export Library"),
+                Some(&w),
+                gtk::FileChooserAction::Save,
+                &[("Cancel", gtk::ResponseType::Cancel), ("Save", gtk::ResponseType::Ok)],
+            );
+            dlg.set_current_name("coil-library.json");
+            if dlg.run() == gtk::ResponseType::Ok {
+                if let Some(path) = dlg.filename() {
+                    let _ = export_json_file(&path);
+                }
+            }
+            dlg.close();
+        });
+    }
 
     let btn_box = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     let btn_save = gtk::Button::with_label("Save & Apply");

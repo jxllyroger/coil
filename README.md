@@ -3,12 +3,13 @@
 Fast, single-binary Linux native **GTK3 + VTE** tabbed terminal and sysadmin playbook workbench written in Rust.
 
 ## Features
-- **Native VTE Terminal Tabs & Split Panes:** Open local shells or one-click SSH hosts from `~/.ssh/config` in native terminal tabs (`Ctrl+Shift+T`), split panes horizontally (`Ctrl+Shift+E`) or vertically (`Ctrl+Shift+O`), and broadcast commands across all open tabs and panes simultaneously.
-- **Single-Window Workbench (`GtkStack`):** Manage one-liners, multi-step recipes, `~/.ssh/config` hosts, and settings inline with a **← Back to Terminal** button—no floating popup windows.
+- **Streamlined Tab Bar & Full-Height Terminal:** Toggle the playbook sidebar from the left of the tab bar, open new tabs with a browser-style flush **`+`** button next to the active tabs, and launch SSH hosts or open Settings from the right-hand menu.
+- **Native VTE Terminal Tabs & Split Panes:** Open local shells or one-click SSH hosts from `~/.ssh/config` in native terminal tabs (`Ctrl+Shift+T`), split panes horizontally (`Ctrl+Shift+E`) or vertically (`Ctrl+Shift+O`), and broadcast commands across all open tabs and panes (`Broadcast: OFF/ON` in the sidebar).
+- **Single-Window Workbench (`GtkStack`):** Manage one-liners, multi-step recipes, `~/.ssh/config` hosts, and settings (including JSON library backup/restore) inline with a **← Back to Terminal** button—no floating popup windows.
 - **Collapsible Playbook Sidebar (`Ctrl+B`):** Filter, pin favorites to the top, and execute one-liners or multi-step recipes directly into the active terminal's PTY.
-- **Smart Bootstrap & `{{VAR}}` Prompts:** Automatically detects control panel environments (`$PANEL`, `$DOMLOG_GLOB`, `$FPM_POOL_GLOB`, etc.) when needed and prompts for template variables before execution.
-- **Guake-Style Drop-Down Visor Mode:** Built-in X11 global hotkey support (`F12` by default) plus fast Unix-socket toggling (`coil --toggle`) for X11 and Wayland desktops.
-- **Decky-Compatible JSON Import/Export:** Share one-liner and recipe libraries seamlessly while keeping `~/.config/coil/coil.db` self-contained.
+- **Per-Pane Smart Bootstrap & `{{VAR}}` Prompts:** Automatically detects control panel environments (`$PANEL`, `$DOMLOG_GLOB`, `$FPM_POOL_GLOB`, etc.) once per pane when needed and prompts for template variables before execution.
+- **Guake-Style Drop-Down Visor Mode:** Built-in X11 global hotkey support (`F12` by default) moves the tab bar to the bottom of the visor window, plus fast Unix-socket toggling (`coil --toggle`) for X11 and Wayland desktops.
+- **Decky-Compatible JSON Import/Export:** Import and export one-liner and recipe libraries from **Settings** while keeping `~/.config/coil/coil.db` self-contained.
 
 ## Installation
 ```bash

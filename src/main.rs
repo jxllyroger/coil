@@ -6,7 +6,7 @@ mod themes;
 mod views;
 
 use crate::db::{
-    apply_bootstrap, export_json_file, get_oneliners, get_recipes, get_setting, import_json_file,
+    apply_bootstrap, get_oneliners, get_recipes, get_setting,
     init_db, save_setting, toggle_pin,
 };
 use crate::sshconfig::parse_ssh_config;
@@ -104,14 +104,11 @@ fn resolve_variables_dialog(parent: &gtk::Window, command: &str) -> Option<Strin
 struct AppState {
     win: gtk::Window,
     stack: gtk::Stack,
-    main_vbox: gtk::Box,
-    header_bar: gtk::ActionBar,
     sidebar: gtk::Box,
     search_entry: gtk::SearchEntry,
     store: gtk::TreeStore,
     tree: gtk::TreeView,
     notebook: gtk::Notebook,
-    ssh_btn: gtk::MenuButton,
     broadcast_btn: gtk::ToggleButton,
     tabs: RefCell<Vec<Rc<SplitTab>>>,
     sidebar_open: Cell<bool>,
@@ -136,7 +133,9 @@ impl AppState {
             }),
         );
         let header = tab.build_tab_header(&self.win);
-        let idx = self.notebook.append_page(&tab.container, Some(&header));
+        let n_pages = self.notebook.n_pages();
+        let insert_pos = if n_pages > 0 { Some(n_pages - 1) } else { None };
+        let idx = self.notebook.insert_page(&tab.container, Some(&header), insert_pos);
         self.notebook.set_tab_reorderable(&tab.container, true);
         self.tabs.borrow_mut().push(tab.clone());
         self.notebook.show_all();
@@ -150,50 +149,74 @@ impl AppState {
         if let Some(idx) = pos {
             self.tabs.borrow_mut().remove(idx);
             self.notebook.remove_page(Some(idx as u32));
+            let rem = self.tabs.borrow().len();
+            if rem > 0 {
+                let target_idx = idx.min(rem - 1) as u32;
+                self.notebook.set_current_page(Some(target_idx));
+                if let Some(t) = self.tabs.borrow().get(target_idx as usize) {
+                    t.focus_active();
+                }
+            }
         }
         if self.tabs.borrow().is_empty() {
             self.add_terminal_tab("local", None);
         }
     }
 
-    fn rebuild_ssh_menu(self: &Rc<Self>) {
-        let menu = gtk::Menu::new();
+    fn populate_menu(
+        self: &Rc<Self>,
+        pbox: &gtk::Box,
+        pop: &gtk::Popover,
+        refresh_ssh: &Rc<dyn Fn()>,
+        refresh_set: &Rc<dyn Fn()>,
+    ) {
+        for w in pbox.children() {
+            pbox.remove(&w);
+        }
+
         let hosts = parse_ssh_config();
         let concrete: Vec<_> = hosts
             .into_iter()
             .filter(|h| !h.host.contains('*') && !h.host.contains('?'))
             .collect();
 
-        if concrete.is_empty() {
-            let empty = gtk::MenuItem::with_label("(No hosts in ~/.ssh/config)");
-            empty.set_sensitive(false);
-            menu.append(&empty);
-        } else {
+        if !concrete.is_empty() {
+            let hdr = gtk::Label::new(Some("SSH Hosts"));
+            hdr.set_xalign(0.0);
+            hdr.style_context().add_class("dim-label");
+            pbox.pack_start(&hdr, false, false, 2);
+
             for h in concrete {
-                let item = gtk::MenuItem::with_label(&h.host);
-                let st_weak = Rc::downgrade(self);
-                let host_name = h.host.clone();
-                item.connect_activate(move |_| {
+                let b = gtk::ModelButton::new();
+                gtk::prelude::ButtonExt::set_label(&b, &h.host);
+                let (p, st_weak, host_name) = (pop.clone(), Rc::downgrade(self), h.host.clone());
+                b.connect_clicked(move |_| {
+                    p.popdown();
                     if let Some(st) = st_weak.upgrade() {
                         st.add_terminal_tab(&host_name, Some(&format!("ssh {host_name}")));
                     }
                 });
-                menu.append(&item);
+                pbox.pack_start(&b, false, false, 0);
             }
+            pbox.pack_start(&gtk::Separator::new(gtk::Orientation::Horizontal), false, false, 4);
         }
-        menu.append(&gtk::SeparatorMenuItem::new());
-        let manage = gtk::MenuItem::with_label("Manage ~/.ssh/config...");
-        {
-            let st_weak = Rc::downgrade(self);
-            manage.connect_activate(move |_| {
-                if let Some(st) = st_weak.upgrade() {
-                    st.stack.set_visible_child_name("ssh");
-                }
+
+        let nav_items: &[(&str, &str, &Rc<dyn Fn()>)] = &[
+            ("SSH Config Manager", "ssh", refresh_ssh),
+            ("Settings", "settings", refresh_set),
+        ];
+        for (lbl, target, ref_fn) in nav_items {
+            let b = gtk::ModelButton::new();
+            gtk::prelude::ButtonExt::set_label(&b, lbl);
+            let (p, s, t, rf) = (pop.clone(), self.stack.clone(), target.to_string(), (*ref_fn).clone());
+            b.connect_clicked(move |_| {
+                p.popdown();
+                rf();
+                s.set_visible_child_name(&t);
             });
+            pbox.pack_start(&b, false, false, 0);
         }
-        menu.append(&manage);
-        menu.show_all();
-        self.ssh_btn.set_popup(Some(&menu));
+        pbox.show_all();
     }
 
     fn apply_dropdown_mode(&self, force: bool) {
@@ -213,7 +236,7 @@ impl AppState {
                 .unwrap_or(50)
                 .clamp(20, 95);
             self.win.set_decorated(false);
-            self.main_vbox.reorder_child(&self.header_bar, 1);
+            self.notebook.set_tab_pos(gtk::PositionType::Bottom);
             self.win.set_keep_above(true);
             self.win.set_skip_taskbar_hint(true);
             self.win.stick();
@@ -227,7 +250,7 @@ impl AppState {
             }
         } else {
             self.win.set_decorated(true);
-            self.main_vbox.reorder_child(&self.header_bar, 1);
+            self.notebook.set_tab_pos(gtk::PositionType::Top);
             self.win.set_keep_above(false);
             self.win.set_skip_taskbar_hint(false);
             self.win.unstick();
@@ -512,32 +535,23 @@ fn main() {
     stack.set_transition_duration(160);
     win.add(&stack);
 
-    let main_vbox = gtk::Box::new(gtk::Orientation::Vertical, 0);
-    let header_bar = gtk::ActionBar::new();
-    main_vbox.pack_start(&header_bar, false, false, 0);
+
 
     let btn_sidebar = gtk::Button::from_icon_name(Some("view-list-symbolic"), gtk::IconSize::Button);
+    btn_sidebar.set_relief(gtk::ReliefStyle::None);
     btn_sidebar.set_tooltip_text(Some("Toggle Playbook Sidebar (Ctrl+B)"));
-    header_bar.pack_start(&btn_sidebar);
+    btn_sidebar.show_all();
 
     let btn_new_tab = gtk::Button::from_icon_name(Some("tab-new-symbolic"), gtk::IconSize::Button);
+    btn_new_tab.set_relief(gtk::ReliefStyle::None);
     btn_new_tab.set_tooltip_text(Some("New Terminal Tab (Ctrl+Shift+T)"));
-    header_bar.pack_start(&btn_new_tab);
 
-    let ssh_btn = gtk::MenuButton::new();
-    ssh_btn.set_tooltip_text(Some("Open SSH Host in New Tab"));
-    let ssh_box = gtk::Box::new(gtk::Orientation::Horizontal, 4);
-    ssh_box.pack_start(&gtk::Image::from_icon_name(Some("network-server-symbolic"), gtk::IconSize::Button), false, false, 0);
-    ssh_box.pack_start(&gtk::Label::new(Some("SSH")), false, false, 0);
-    ssh_btn.add(&ssh_box);
-    header_bar.pack_start(&ssh_btn);
+
 
     let broadcast_btn = gtk::ToggleButton::with_label("Broadcast: OFF");
     broadcast_btn.set_tooltip_text(Some("Run playbooks across ALL open tabs & panes"));
-    header_bar.pack_end(&broadcast_btn);
     let paned = gtk::Paned::new(gtk::Orientation::Horizontal);
     paned.set_position(300);
-    main_vbox.pack_start(&paned, true, true, 0);
 
     let sidebar = gtk::Box::new(gtk::Orientation::Vertical, 6);
     sidebar.set_border_width(8);
@@ -570,11 +584,9 @@ fn main() {
     sidebar.pack_start(&scroll, true, true, 0);
 
     let bar = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-    let btn_run = gtk::Button::with_label("Run");
-    btn_run.style_context().add_class("suggested-action");
     let btn_ol = gtk::Button::with_label("One-Liners");
     let btn_rec = gtk::Button::with_label("Recipes");
-    bar.pack_start(&btn_run, true, true, 0);
+    bar.pack_start(&broadcast_btn, true, true, 0);
     bar.pack_start(&btn_ol, false, false, 0);
     bar.pack_start(&btn_rec, false, false, 0);
     sidebar.pack_start(&bar, false, false, 0);
@@ -585,24 +597,28 @@ fn main() {
     menu_btn.set_relief(gtk::ReliefStyle::None);
     menu_btn.set_tooltip_text(Some("Manage & Settings"));
     menu_btn.set_image(Some(&gtk::Image::from_icon_name(Some("open-menu-symbolic"), gtk::IconSize::Button)));
+    notebook.set_action_widget(&btn_sidebar, gtk::PackType::Start);
+
     menu_btn.show_all();
     notebook.set_action_widget(&menu_btn, gtk::PackType::End);
+
+    let plus_page = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    plus_page.show_all();
+    btn_new_tab.show_all();
+    notebook.append_page(&plus_page, Some(&btn_new_tab));
     paned.pack2(&notebook, true, false);
 
-    stack.add_named(&main_vbox, "terminal");
+    stack.add_named(&paned, "terminal");
 
     let sb_open = get_setting("sidebar_visible").as_deref().unwrap_or("true") == "true";
     let state = Rc::new(AppState {
         win: win.clone(),
         stack: stack.clone(),
-        main_vbox,
-        header_bar,
         sidebar: sidebar.clone(),
         search_entry: search_entry.clone(),
         store: store.clone(),
         tree: tree.clone(),
         notebook: notebook.clone(),
-        ssh_btn,
         broadcast_btn: broadcast_btn.clone(),
         tabs: RefCell::new(Vec::new()),
         sidebar_open: Cell::new(sb_open),
@@ -633,110 +649,38 @@ fn main() {
 
     let (ssh_view, refresh_ssh) = build_ssh_view(&win, go_back.clone(), {
         let st = state.clone();
-        Rc::new(move || st.rebuild_ssh_menu())
+        {
+            let (pb, pp, rs, rset) = (pbox.clone(), pop.clone(), refresh_ssh.clone(), refresh_set.clone());
+            Rc::new(move || st.populate_menu(&pb, &pp, &rs, &rset))
+        }
     });
     stack.add_named(&ssh_view, "ssh");
 
-    let (set_view, refresh_set) = build_settings_view(go_back, {
-        let st = state.clone();
-        Rc::new(move || {
-            st.apply_dropdown_mode(false);
-            hotkey::reload_x11_hotkey(|| { let _ = send_ipc("TOGGLE"); });
-            for t in st.tabs.borrow().iter() {
-                t.apply_preferences();
-            }
-        })
-    });
+    let (set_view, refresh_set) = build_settings_view(
+        &win,
+        go_back,
+        {
+            let st = state.clone();
+            Rc::new(move || {
+                st.apply_dropdown_mode(false);
+                hotkey::reload_x11_hotkey(|| { let _ = send_ipc("TOGGLE"); });
+                for t in st.tabs.borrow().iter() {
+                    t.apply_preferences();
+                }
+            })
+        },
+        {
+            let st = state.clone();
+            Rc::new(move || st.reload_library())
+        },
+    );
     stack.add_named(&set_view, "settings");
-    {
-        let pop = gtk::Popover::new(Some(&menu_btn));
-        let pbox = gtk::Box::new(gtk::Orientation::Vertical, 4);
-        pbox.set_border_width(8);
-        pop.add(&pbox);
-
-        let nav_items: &[(&str, &str, &Rc<dyn Fn()>)] = &[
-            ("Manage One-Liners", "oneliners", &refresh_ol),
-            ("Manage Recipes", "recipes", &refresh_rec),
-            ("SSH Config Manager", "ssh", &refresh_ssh),
-            ("Settings", "settings", &refresh_set),
-        ];
-        for (lbl, target, ref_fn) in nav_items {
-            let b = gtk::ModelButton::new();
-            gtk::prelude::ButtonExt::set_label(&b, lbl);
-            let (p, s, t, rf) = (pop.clone(), stack.clone(), target.to_string(), (*ref_fn).clone());
-            b.connect_clicked(move |_| {
-                p.popdown();
-                rf();
-                s.set_visible_child_name(&t);
-            });
-            pbox.pack_start(&b, false, false, 0);
-        }
-
-        pbox.pack_start(&gtk::Separator::new(gtk::Orientation::Horizontal), false, false, 4);
-
-        let btn_imp = gtk::ModelButton::new();
-        gtk::prelude::ButtonExt::set_label(&btn_imp, "Import Library (JSON)...");
-        {
-            let (p, st) = (pop.clone(), state.clone());
-            btn_imp.connect_clicked(move |_| {
-                p.popdown();
-                let dlg = gtk::FileChooserDialog::with_buttons(
-                    Some("Import Library"),
-                    Some(&st.win),
-                    gtk::FileChooserAction::Open,
-                    &[("Cancel", gtk::ResponseType::Cancel), ("Open", gtk::ResponseType::Ok)],
-                );
-                if dlg.run() == gtk::ResponseType::Ok {
-                    if let Some(path) = dlg.filename() {
-                        if let Ok((_, skipped)) = import_json_file(&path, false) {
-                            if skipped > 0 {
-                                let q = gtk::MessageDialog::new(
-                                    Some(&st.win),
-                                    gtk::DialogFlags::MODAL,
-                                    gtk::MessageType::Question,
-                                    gtk::ButtonsType::YesNo,
-                                    &format!("Replace {skipped} existing item(s)?"),
-                                );
-                                if q.run() == gtk::ResponseType::Yes {
-                                    let _ = import_json_file(&path, true);
-                                }
-                                q.close();
-                            }
-                            st.reload_library();
-                        }
-                    }
-                }
-                dlg.close();
-            });
-        }
-        pbox.pack_start(&btn_imp, false, false, 0);
-
-        let btn_exp = gtk::ModelButton::new();
-        gtk::prelude::ButtonExt::set_label(&btn_exp, "Export Library (JSON)...");
-        {
-            let (p, w) = (pop.clone(), win.clone());
-            btn_exp.connect_clicked(move |_| {
-                p.popdown();
-                let dlg = gtk::FileChooserDialog::with_buttons(
-                    Some("Export Library"),
-                    Some(&w),
-                    gtk::FileChooserAction::Save,
-                    &[("Cancel", gtk::ResponseType::Cancel), ("Save", gtk::ResponseType::Ok)],
-                );
-                dlg.set_current_name("coil-library.json");
-                if dlg.run() == gtk::ResponseType::Ok {
-                    if let Some(path) = dlg.filename() {
-                        let _ = export_json_file(&path);
-                    }
-                }
-                dlg.close();
-            });
-        }
-        pbox.pack_start(&btn_exp, false, false, 0);
-
-        pbox.show_all();
-        menu_btn.set_popover(Some(&pop));
-    }
+    let pop = gtk::Popover::new(Some(&menu_btn));
+    let pbox = gtk::Box::new(gtk::Orientation::Vertical, 4);
+    pbox.set_border_width(8);
+    pop.add(&pbox);
+    menu_btn.set_popover(Some(&pop));
+    state.populate_menu(&pbox, &pop, &refresh_ssh, &refresh_set);
 
     { let st = state.clone(); btn_sidebar.connect_clicked(move |_| st.toggle_sidebar()); }
     { let st = state.clone(); btn_new_tab.connect_clicked(move |_| { st.add_terminal_tab("local", None); }); }
@@ -761,19 +705,6 @@ fn main() {
                 if let Some(child) = st.store.iter_children(Some(&folder)) {
                     st.tree.selection().select_iter(&child);
                     if let Ok(Some(name)) = st.store.value(&child, 1).get::<Option<String>>() {
-                        st.execute_by_name(&name);
-                    }
-                }
-            }
-        });
-    }
-    {
-        let st = state.clone();
-        btn_run.connect_clicked(move |_| {
-            if let Some((model, iter)) = st.tree.selection().selected() {
-                let itype = model.value(&iter, 2).get::<Option<String>>().ok().flatten().unwrap_or_default();
-                if itype != "folder" {
-                    if let Ok(Some(name)) = model.value(&iter, 1).get::<Option<String>>() {
                         st.execute_by_name(&name);
                     }
                 }
@@ -851,7 +782,6 @@ fn main() {
     }
 
     state.reload_library();
-    state.rebuild_ssh_menu();
     state.add_terminal_tab("local", None);
     for child in sidebar.children() {
         child.show_all();
@@ -865,5 +795,23 @@ fn main() {
         win.show_all();
         sidebar.set_visible(state.sidebar_open.get());
     }
+
+
+
+    {
+        let st = state.clone();
+        let pp = plus_page.clone();
+        state.notebook.connect_switch_page(move |nb, page, _| {
+            if page == &pp && !st.tabs.borrow().is_empty() {
+                let st2 = st.clone();
+                let nb2 = nb.clone();
+                glib::idle_add_local_once(move || {
+                    let last = st2.tabs.borrow().len().saturating_sub(1) as u32;
+                    nb2.set_current_page(Some(last));
+                });
+            }
+        });
+    }
+
     gtk::main();
 }
