@@ -1,0 +1,19 @@
+[package]
+name = "coil"
+version = "0.6.0"
+edition = "2021"
+
+[dependencies]
+gtk = { version = "0.19", features = ["v3_24"] }
+vte = { package = "vte-rs", version = "0.5.0" }
+rusqlite = { version = "0.32", features = ["bundled"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+regex = "1.11"
+dirs = "5.0"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true
