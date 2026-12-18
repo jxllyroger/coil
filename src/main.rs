@@ -647,12 +647,20 @@ fn main() {
     });
     stack.add_named(&rec_view, "recipes");
 
+    let pop = gtk::Popover::new(Some(&menu_btn));
+    let pbox = gtk::Box::new(gtk::Orientation::Vertical, 4);
+    pbox.set_border_width(8);
+    pop.add(&pbox);
+    menu_btn.set_popover(Some(&pop));
+
+    let menu_refresh: Rc<RefCell<Option<Rc<dyn Fn()>>>> = Rc::new(RefCell::new(None));
     let (ssh_view, refresh_ssh) = build_ssh_view(&win, go_back.clone(), {
-        let st = state.clone();
-        {
-            let (pb, pp, rs, rset) = (pbox.clone(), pop.clone(), refresh_ssh.clone(), refresh_set.clone());
-            Rc::new(move || st.populate_menu(&pb, &pp, &rs, &rset))
-        }
+        let mr = menu_refresh.clone();
+        Rc::new(move || {
+            if let Some(f) = mr.borrow().as_ref() {
+                f();
+            }
+        })
     });
     stack.add_named(&ssh_view, "ssh");
 
@@ -675,12 +683,18 @@ fn main() {
         },
     );
     stack.add_named(&set_view, "settings");
-    let pop = gtk::Popover::new(Some(&menu_btn));
-    let pbox = gtk::Box::new(gtk::Orientation::Vertical, 4);
-    pbox.set_border_width(8);
-    pop.add(&pbox);
-    menu_btn.set_popover(Some(&pop));
-    state.populate_menu(&pbox, &pop, &refresh_ssh, &refresh_set);
+    {
+        let (st, pb, pp, rs, rset) = (
+            state.clone(),
+            pbox.clone(),
+            pop.clone(),
+            refresh_ssh.clone(),
+            refresh_set.clone(),
+        );
+        let rebuild: Rc<dyn Fn()> = Rc::new(move || st.populate_menu(&pb, &pp, &rs, &rset));
+        rebuild();
+        *menu_refresh.borrow_mut() = Some(rebuild);
+    }
 
     { let st = state.clone(); btn_sidebar.connect_clicked(move |_| st.toggle_sidebar()); }
     { let st = state.clone(); btn_new_tab.connect_clicked(move |_| { st.add_terminal_tab("local", None); }); }
