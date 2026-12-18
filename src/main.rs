@@ -126,12 +126,18 @@ impl AppState {
 
     fn add_terminal_tab(self: &Rc<Self>, title: &str, cmd: Option<&str>) -> Rc<SplitTab> {
         let state_weak = Rc::downgrade(self);
+        let state_weak2 = Rc::downgrade(self);
         let tab = SplitTab::new(
             title,
             cmd,
             Box::new(move |closing| {
                 if let Some(st) = state_weak.upgrade() {
                     st.close_tab(closing);
+                }
+            }),
+            Box::new(move |target| {
+                if let Some(st) = state_weak2.upgrade() {
+                    st.execute_by_name(target);
                 }
             }),
         );
@@ -175,7 +181,13 @@ impl AppState {
                 let host_name = h.host.clone();
                 item.connect_activate(move |_| {
                     if let Some(st) = st_weak.upgrade() {
-                        st.add_terminal_tab(&host_name, Some(&format!("ssh {host_name}")));
+                        let tab = st.add_terminal_tab(&host_name, Some(&format!("ssh {host_name}")));
+                        let tw = Rc::downgrade(&tab);
+                        glib::timeout_add_local_once(Duration::from_millis(900), move || {
+                            if let Some(t) = tw.upgrade() {
+                                t.send_command(" coil() { printf '\\033]7777;coil;%s\\007' \"$*\"; }");
+                            }
+                        });
                     }
                 });
                 menu.append(&item);
@@ -482,6 +494,11 @@ fn main() {
             if send_ipc(&format!("RUN:{target}")) {
                 return;
             }
+        }
+    } else if args.len() > 1 && !args[1].starts_with("--") {
+        let target = args[1..].join(" ");
+        if send_ipc(&format!("RUN:{target}")) {
+            return;
         }
     }
 
