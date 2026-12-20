@@ -1125,6 +1125,10 @@ return;
 }
 let _ = init_db();
 let force_dropdown = args.iter().any(|a| a == "--dropdown") || get_setting("dropdown_mode").as_deref() == Some("true");
+    if force_dropdown && send_ipc("TOGGLE") {
+        eprintln!("Coil is already running in visor mode (toggled existing instance).");
+        return;
+    }
 let start_hidden = args.iter().any(|a| a == "--hidden");
 let theme = get_theme(&get_setting("theme").unwrap_or_else(|| "Coil Dark".into()));
 let font_size = parse_font_size(&get_setting("font").unwrap_or_else(|| "Monospace 11".into()));
