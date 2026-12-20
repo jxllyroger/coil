@@ -452,7 +452,8 @@ impl App {
             fill_rect(&mut buf, w, h, tx, by + 3, x1 - tx, 26, if act { self.theme.bg } else { 0x1e2028 });
             stroke_rect(&mut buf, w, h, tx, by + 3, x1 - tx, 26, 0x3f3f46);
             if act { fill_rect(&mut buf, w, h, tx, if self.dropdown_mode { by + 27 } else { by + 3 }, x1 - tx, 2, 0x60a5fa); }
-            draw_text(&mut buf, w, h, &self.fonts, &mut self.glyph_cache, tx + 8, by + 20, x1.saturating_sub(20), 12.5, if act { 0xffffff } else { 0xa1a1aa }, &tab.title);
+            let tab_lbl = if self.renaming_tab == Some(i) { format!("{}|", tab.title) } else { tab.title.clone() };
+            draw_text(&mut buf, w, h, &self.fonts, &mut self.glyph_cache, tx + 8, by + 20, x1.saturating_sub(20), 12.5, if act { 0xffffff } else { 0xa1a1aa }, &tab_lbl);
             draw_text(&mut buf, w, h, &self.fonts, &mut self.glyph_cache, x1.saturating_sub(15), by + 19, x1, 12.0, 0x9ca3af, "x");
             tx = x1 + 3;
         }
@@ -824,8 +825,22 @@ impl ApplicationHandler<(usize, bool)> for App {
                             let x1 = (tx + tab_w).min(max_tab_area);
                             if px >= tx && px < x1 {
                                 clicked_tab = true;
-                                if px >= x1.saturating_sub(18) { self.close_tab(i); }
-                                else { self.active_tab = i; self.views.screen = Screen::Terminal; self.relayout(); }
+                                if px >= x1.saturating_sub(18) {
+                                    self.renaming_tab = None;
+                                    self.close_tab(i);
+                                } else {
+                                    let now = Instant::now();
+                                    let is_dbl = matches!(self.last_tab_click, Some((prev_i, t)) if prev_i == i && now.duration_since(t).as_millis() < 400);
+                                    self.last_tab_click = Some((i, now));
+                                    self.active_tab = i;
+                                    self.views.screen = Screen::Terminal;
+                                    if is_dbl {
+                                        self.renaming_tab = Some(i);
+                                    } else if self.renaming_tab != Some(i) {
+                                        self.renaming_tab = None;
+                                    }
+                                    self.relayout();
+                                }
                                 break;
                             }
                             tx = x1 + 3;
@@ -981,6 +996,36 @@ if let Some(w) = &self.window { w.request_redraw(); }
 return;
 }
 OverlayAction::None => {}
+}
+if let Some(ti) = self.renaming_tab {
+if let Some(tab) = self.tabs.get_mut(ti) {
+match &event.logical_key {
+Key::Named(NamedKey::Enter | NamedKey::Escape) => {
+if tab.title.trim().is_empty() {
+tab.title = "local".into();
+tab.custom_title = None;
+}
+self.renaming_tab = None;
+}
+Key::Named(NamedKey::Backspace) => {
+if ctrl { tab.title.clear(); } else { tab.title.pop(); }
+tab.custom_title = if tab.title.is_empty() { None } else { Some(tab.title.clone()) };
+}
+Key::Named(NamedKey::Space) => {
+tab.title.push(' ');
+tab.custom_title = Some(tab.title.clone());
+}
+Key::Character(s) if !ctrl => {
+tab.title.push_str(s.as_str());
+tab.custom_title = Some(tab.title.clone());
+}
+_ => {}
+}
+} else {
+self.renaming_tab = None;
+}
+if let Some(w) = &self.window { w.request_redraw(); }
+return;
 }
 if self.sidebar_focus_filter {
 match &event.logical_key {
