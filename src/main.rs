@@ -144,6 +144,7 @@ struct App {
     broadcast: bool,
     ssh_menu_open: bool,
     right_menu_open: bool,
+    context_menu: Option<(usize, usize)>,
     dropdown_mode: bool,
     start_hidden: bool,
     visible: bool,
@@ -579,6 +580,29 @@ impl App {
             }
         }
 
+        if let Some((cx, cy)) = self.context_menu {
+            let mw = 215usize;
+            let items = [
+                "Copy (Ctrl+Shift+C)",
+                "Paste (Ctrl+Shift+V)",
+                "Split Right (Ctrl+Shift+E)",
+                "Split Down (Ctrl+Shift+O)",
+                "Close Split (Ctrl+Shift+W)",
+            ];
+            let mh = items.len() * 26 + 6;
+            let mx = cx.min(w.saturating_sub(mw + 2));
+            let my = cy.min(h.saturating_sub(mh + 2));
+            fill_rect(&mut buf, w, h, mx, my, mw, mh, 0x18181b);
+            stroke_rect(&mut buf, w, h, mx, my, mw, mh, 0x60a5fa);
+            for (i, lbl) in items.iter().enumerate() {
+                let ry = my + 3 + i * 26;
+                if hit(self.cursor_px.0, self.cursor_px.1, mx + 2, ry, mw - 4, 24) {
+                    fill_rect(&mut buf, w, h, mx + 2, ry, mw - 4, 24, 0x3f3f46);
+                }
+                draw_text(&mut buf, w, h, &self.fonts, &mut self.glyph_cache, mx + 10, ry + 17, mx + mw - 6, 12.5, 0xffffff, lbl);
+            }
+        }
+
         render_overlay(&mut buf, w, h, &self.fonts, &mut self.glyph_cache, &self.views);
         let _ = buf.present();
     }
@@ -799,6 +823,11 @@ let mut panes = Vec::new();
 tab.root.collect_panes(&mut panes);
 if let Some(hit_id) = panes.iter().find(|p| hit(px, py, p.rect.x, p.rect.y, p.rect.w, p.rect.h)).map(|p| p.id) {
 tab.active_id = hit_id;
+                        if button == MouseButton::Right {
+                            self.context_menu = Some((px, py));
+                            if let Some(win) = &self.window { win.request_redraw(); }
+                            return;
+                        }
 if let Some(p) = tab.root.find_mut(hit_id) {
 let st = p.state.lock().unwrap();
 let c = (px.saturating_sub(p.rect.x + 8) / cw).min(st.cols - 1);
@@ -1069,6 +1098,7 @@ sidebar_rows: Vec::new(),
 broadcast: false,
 ssh_menu_open: false,
 right_menu_open: false,
+        context_menu: None,
 dropdown_mode: force_dropdown,
 start_hidden,
 visible: !start_hidden,
