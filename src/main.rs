@@ -139,7 +139,7 @@ struct App {
     sidebar_open: bool,
     sidebar_filter: String,
     sidebar_focus_filter: bool,
-    collapsed_folders: HashSet<String>,
+    expanded_folders: HashSet<String>,
     sidebar_rows: Vec<SidebarRow>,
     broadcast: bool,
     ssh_menu_open: bool,
@@ -184,7 +184,7 @@ impl App {
             }
         }
         if !pinned.is_empty() {
-            let open = !q.is_empty() || !self.collapsed_folders.contains("★ Pinned");
+            let open = !q.is_empty() || self.expanded_folders.contains("★ Pinned");
             self.sidebar_rows.push(SidebarRow {
                 label: format!("{} ★ Pinned ({})", if open { "▾" } else { "▸" }, pinned.len()),
                 name: "★ Pinned".into(),
@@ -200,7 +200,7 @@ impl App {
 
         let recs: Vec<_> = recipes.iter().filter(|r| matches(&r.name, "Recipes", "")).collect();
         if !recs.is_empty() {
-            let open = !q.is_empty() || !self.collapsed_folders.contains("Recipes");
+            let open = !q.is_empty() || self.expanded_folders.contains("Recipes");
             self.sidebar_rows.push(SidebarRow {
                 label: format!("{} Recipes ({})", if open { "▾" } else { "▸" }, recs.len()),
                 name: "Recipes".into(),
@@ -233,7 +233,7 @@ impl App {
                 })
                 .collect();
             if !items.is_empty() {
-                let open = !q.is_empty() || !self.collapsed_folders.contains(&cat);
+                let open = !q.is_empty() || self.expanded_folders.contains(&cat);
                 self.sidebar_rows.push(SidebarRow {
                     label: format!("{} {} ({})", if open { "▾" } else { "▸" }, cat, items.len()),
                     name: cat.clone(),
@@ -865,8 +865,8 @@ impl ApplicationHandler<(usize, bool)> for App {
                                 toggle_pin(&row.name, row.kind);
                                 self.rebuild_sidebar();
                             } else if row.kind == "folder" {
-                                if !self.collapsed_folders.remove(&row.name) {
-self.collapsed_folders.insert(row.name);
+                                if !self.expanded_folders.remove(&row.name) {
+self.expanded_folders.insert(row.name);
 }
 self.rebuild_sidebar();
 } else {
@@ -1175,7 +1175,7 @@ next_id: 1,
 sidebar_open: get_setting("sidebar_visible").as_deref().unwrap_or("true") == "true",
 sidebar_filter: String::new(),
 sidebar_focus_filter: false,
-collapsed_folders: HashSet::new(),
+expanded_folders: HashSet::new(),
 sidebar_rows: Vec::new(),
 broadcast: false,
 ssh_menu_open: false,
