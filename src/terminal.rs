@@ -110,6 +110,8 @@ pub struct TermState {
     pub attrs: u8,
     pub focus_events: bool,
     pub bracketed_paste: bool,
+    pub app_cursor: bool,
+    pub last_char: char,
     pub cursor_visible: bool,
     pub title: Option<String>,
     pub bell_until: Option<Instant>,
@@ -146,6 +148,8 @@ impl TermState {
             attrs: 0,
             focus_events: false,
             bracketed_paste: false,
+            app_cursor: false,
+            last_char: ' ',
             cursor_visible: true,
             title: None,
             bell_until: None,
@@ -265,6 +269,7 @@ impl TermState {
 impl Perform for TermState {
     fn print(&mut self, c: char) {
         self.scroll_offset = 0;
+        self.last_char = c;
         let w = char_width(c);
         if self.cx + w > self.cols {
             if self.cx < self.cols {
@@ -339,6 +344,7 @@ impl Perform for TermState {
         }
         if intermediates == [b'?'] {
             match first {
+                1 => match action { 'h' => self.app_cursor = true, 'l' => self.app_cursor = false, _ => {} },
                 25 => match action { 'h' => self.cursor_visible = true, 'l' => self.cursor_visible = false, _ => {} },
                 1000 | 1002 | 1003 => match action { 'h' => self.mouse_mode = first, 'l' if self.mouse_mode == first => self.mouse_mode = 0, _ => {} },
                 1006 => match action { 'h' => self.mouse_sgr = true, 'l' => self.mouse_sgr = false, _ => {} },
@@ -433,15 +439,31 @@ impl Perform for TermState {
                     }
                 }
             }
-            'S' => for _ in 0..(first.max(1) as usize).min(self.rows) {
-                let top = self.grid.remove(0);
-                if self.alt_grid.is_none() && self.scrollback_cap > 0 {
-                    if self.scrollback.len() >= self.scrollback_cap { self.scrollback.pop_front(); }
-                    self.scrollback.push_back(top);
+            'b' => {
+                let n = (first.max(1) as usize).min(self.cols * self.rows);
+                let ch = self.last_char;
+                for _ in 0..n { self.print(ch); }
+            }
+            'S' => {
+                let top_idx = self.scroll_top.min(self.rows - 1);
+                let bot_idx = self.scroll_bottom.min(self.rows - 1);
+                for _ in 0..(first.max(1) as usize).min(bot_idx - top_idx + 1) {
+                    let removed = self.grid.remove(top_idx);
+                    if top_idx == 0 && self.alt_grid.is_none() && self.scrollback_cap > 0 {
+                        if self.scrollback.len() >= self.scrollback_cap { self.scrollback.pop_front(); }
+                        self.scrollback.push_back(removed);
+                    }
+                    self.grid.insert(bot_idx, vec![blank; self.cols]);
                 }
-                self.grid.push(vec![blank; self.cols]);
-            },
-            'T' => for _ in 0..(first.max(1) as usize).min(self.rows) { self.grid.pop(); self.grid.insert(0, vec![blank; self.cols]); },
+            }
+            'T' => {
+                let top_idx = self.scroll_top.min(self.rows - 1);
+                let bot_idx = self.scroll_bottom.min(self.rows - 1);
+                for _ in 0..(first.max(1) as usize).min(bot_idx - top_idx + 1) {
+                    self.grid.remove(bot_idx);
+                    self.grid.insert(top_idx, vec![blank; self.cols]);
+                }
+            }
             'm' => {
                 if p.is_empty() { self.fg = self.theme.fg; self.bg = self.theme.bg; self.inverse = false; self.attrs = 0; return; }
                 let mut i = 0;
