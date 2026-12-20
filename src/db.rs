@@ -94,7 +94,7 @@ pub fn init_db() -> Result<(), String> {
         ("dropdown_height", "50"),
         ("dropdown_hotkey", "F12"),
         ("theme", "Coil Dark"),
-        ("sidebar_visible", "true"),
+        ("sidebar_visible", "false"),
     ];
     for (k, v) in defaults {
         settings.entry(k.to_string()).or_insert_with(|| v.to_string());
