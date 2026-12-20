@@ -1,517 +1,693 @@
-use crate::db::get_setting;
-use crate::themes::apply_vte_theme;
-use gtk::gdk::{EventMask, EventType, ModifierType};
-use gtk::glib;
-use gtk::pango::FontDescription;
-use gtk::prelude::*;
-use std::cell::{Cell, RefCell};
-use std::path::Path;
-use std::rc::Rc;
-use vte::{Format, PtyFlags, Terminal, TerminalExt};
+use crate::themes::ThemeSpec;
+use portable_pty::{native_pty_system, CommandBuilder, MasterPty, PtySize};
+use std::{
+    collections::VecDeque,
+    env,
+    io::{Read, Write},
+    sync::{
+        mpsc::{self, SyncSender},
+        Arc, Mutex,
+    },
+    thread,
+    time::{Duration, Instant},
+};
+use vte::{Params, Parser, Perform};
+use winit::event_loop::EventLoopProxy;
 
-pub struct TerminalPane {
-    pub frame: gtk::Frame,
-    pub bootstrapped: Cell<bool>,
-    pub vte: Terminal,
-    pub font_scale: Rc<Cell<f64>>,
+#[derive(Clone, Copy)]
+pub struct Rect {
+    pub x: usize,
+    pub y: usize,
+    pub w: usize,
+    pub h: usize,
 }
 
-impl TerminalPane {
-    pub fn new(split_tab: &Rc<SplitTab>, cmd: Option<&str>, cwd: Option<&str>) -> Rc<Self> {
-        let frame = gtk::Frame::new(None);
-        frame.set_shadow_type(gtk::ShadowType::EtchedIn);
+#[derive(Clone, Copy)]
+pub struct Cell {
+    pub ch: char,
+    pub fg: u32,
+    pub bg: u32,
+    pub attrs: u8,
+}
 
-        let scroll = gtk::ScrolledWindow::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
-        scroll.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
-        frame.add(&scroll);
-
-        let vte = Terminal::new();
-        vte.set_scroll_on_output(true);
-        vte.set_scroll_on_keystroke(true);
-        vte.set_mouse_autohide(true);
-        vte.add_events(EventMask::BUTTON_PRESS_MASK | EventMask::KEY_PRESS_MASK);
-        scroll.add(&vte);
-
-        let pane = Rc::new(Self {
-            frame,
-            bootstrapped: Cell::new(false),
-            vte,
-            font_scale: Rc::new(Cell::new(1.0)),
-        });
-        pane.apply_preferences();
-
-        {
-            let tw = Rc::downgrade(split_tab);
-            let pw = Rc::downgrade(&pane);
-            pane.vte.connect_focus_in_event(move |_, _| {
-                if let (Some(t), Some(p)) = (tw.upgrade(), pw.upgrade()) {
-                    t.set_active_pane(&p);
-                }
-                glib::Propagation::Proceed
-            });
+fn color_256(idx: u16, ansi: &[u32; 16]) -> u32 {
+    match idx {
+        0..=15 => ansi[idx as usize],
+        16..=231 => {
+            let n = idx - 16;
+            let r = if n / 36 == 0 { 0 } else { (n / 36) * 40 + 55 } as u32;
+            let g = if (n % 36) / 6 == 0 { 0 } else { ((n % 36) / 6) * 40 + 55 } as u32;
+            let b = if n % 6 == 0 { 0 } else { (n % 6) * 40 + 55 } as u32;
+            (r << 16) | (g << 8) | b
         }
+        232..=255 => {
+            let v = ((idx - 232) * 10 + 8) as u32;
+            (v << 16) | (v << 8) | v
+        }
+        _ => ansi[7],
+    }
+}
 
-        {
-            let tw = Rc::downgrade(split_tab);
-            let pw = Rc::downgrade(&pane);
-            pane.vte.connect_notify_local(Some("window-title"), move |v, _| {
-                if let (Some(t), Some(p)) = (tw.upgrade(), pw.upgrade()) {
-                    if let Some(title) = v.property::<Option<String>>("window-title") {
-                        t.on_pane_title(&p, title.as_str());
+fn rgb_u32(r: u16, g: u16, b: u16) -> u32 {
+    ((r as u32) << 16) | ((g as u32) << 8) | (b as u32)
+}
+
+pub fn char_width(ch: char) -> usize {
+    let u = ch as u32;
+    if u < 0x1100 {
+        return 1;
+    }
+    if matches!(
+        u,
+        0x1100..=0x115F
+            | 0x231A..=0x231B
+            | 0x2329..=0x232A
+            | 0x23E9..=0x23FA
+            | 0x25FD..=0x25FE
+            | 0x2600..=0x27BF
+            | 0x2934..=0x2935
+            | 0x2B05..=0x2B07
+            | 0x2B1B..=0x2B1C
+            | 0x2B50
+            | 0x2B55
+            | 0x2E80..=0x303E
+            | 0x3040..=0x33FF
+            | 0x3400..=0x4DBF
+            | 0x4E00..=0x9FFF
+            | 0xA000..=0xA4CF
+            | 0xAC00..=0xD7A3
+            | 0xF900..=0xFAFF
+            | 0xFE10..=0xFE19
+            | 0xFE30..=0xFE6F
+            | 0xFF01..=0xFF60
+            | 0xFFE0..=0xFFE6
+            | 0x1F000..=0x1FAFF
+            | 0x20000..=0x2FFFD
+            | 0x30000..=0x3FFFD
+    ) {
+        2
+    } else {
+        1
+    }
+}
+
+pub struct TermState {
+    pub cols: usize,
+    pub rows: usize,
+    pub grid: Vec<Vec<Cell>>,
+    pub alt_grid: Option<Vec<Vec<Cell>>>,
+    pub saved_cursor: (usize, usize),
+    pub scroll_top: usize,
+    pub scroll_bottom: usize,
+    pub scrollback: VecDeque<Vec<Cell>>,
+    pub scrollback_cap: usize,
+    pub scroll_offset: usize,
+    pub cx: usize,
+    pub cy: usize,
+    pub fg: u32,
+    pub bg: u32,
+    pub inverse: bool,
+    pub attrs: u8,
+    pub focus_events: bool,
+    pub bracketed_paste: bool,
+    pub cursor_visible: bool,
+    pub title: Option<String>,
+    pub bell_until: Option<Instant>,
+    pub mouse_mode: u16,
+    pub mouse_sgr: bool,
+    pub kitty_kbd_stack: Vec<u16>,
+    pub theme: ThemeSpec,
+}
+
+impl TermState {
+
+    pub fn blank(&self) -> Cell {
+        Cell { ch: ' ', fg: self.theme.fg, bg: self.theme.bg, attrs: 0 }
+    }
+
+    pub fn new(cols: usize, rows: usize, scrollback_cap: usize, theme: ThemeSpec) -> Self {
+        let blank = Cell { ch: ' ', fg: theme.fg, bg: theme.bg, attrs: 0 };
+        Self {
+            cols,
+            rows,
+            grid: vec![vec![blank; cols]; rows],
+            alt_grid: None,
+            saved_cursor: (0, 0),
+            scroll_top: 0,
+            scroll_bottom: rows.saturating_sub(1),
+            scrollback: VecDeque::new(),
+            scrollback_cap,
+            scroll_offset: 0,
+            cx: 0,
+            cy: 0,
+            fg: theme.fg,
+            bg: theme.bg,
+            inverse: false,
+            attrs: 0,
+            focus_events: false,
+            bracketed_paste: false,
+            cursor_visible: true,
+            title: None,
+            bell_until: None,
+            mouse_mode: 0,
+            mouse_sgr: false,
+            kitty_kbd_stack: Vec::new(),
+            theme,
+        }
+    }
+
+    pub fn visible_to_abs(&self, vis_row: usize) -> usize {
+        let sb = if self.alt_grid.is_some() { 0 } else { self.scrollback.len() };
+        (sb + vis_row).saturating_sub(self.scroll_offset)
+    }
+
+    pub fn abs_line(&self, abs_row: usize) -> Option<&Vec<Cell>> {
+        if self.alt_grid.is_some() {
+            self.grid.get(abs_row)
+        } else if abs_row < self.scrollback.len() {
+            self.scrollback.get(abs_row)
+        } else {
+            self.grid.get(abs_row - self.scrollback.len())
+        }
+    }
+
+    pub fn visible_line(&self, r: usize) -> Option<&Vec<Cell>> {
+        if self.alt_grid.is_some() || self.scroll_offset == 0 {
+            self.grid.get(r)
+        } else if r < self.scroll_offset {
+            self.scrollback
+                .len()
+                .checked_sub(self.scroll_offset - r)
+                .and_then(|idx| self.scrollback.get(idx))
+        } else {
+            self.grid.get(r - self.scroll_offset)
+        }
+    }
+
+    pub fn word_bounds(&self, col: usize, row: usize) -> Option<((usize, usize), (usize, usize))> {
+        let line = self.visible_line(row)?;
+        if col >= line.len() {
+            return None;
+        }
+        let is_word = |ch: char| ch.is_alphanumeric() || "_-./~:@".contains(ch);
+        if !is_word(line[col].ch) {
+            return Some(((col, row), (col, row)));
+        }
+        let mut c0 = col;
+        while c0 > 0 && is_word(line[c0 - 1].ch) {
+            c0 -= 1;
+        }
+        let mut c1 = col;
+        while c1 + 1 < line.len() && is_word(line[c1 + 1].ch) {
+            c1 += 1;
+        }
+        Some(((c0, row), (c1, row)))
+    }
+
+    pub fn extract_selection(&self, a: (usize, usize), b: (usize, usize)) -> String {
+        let (start, end) = if (a.1, a.0) <= (b.1, b.0) { (a, b) } else { (b, a) };
+        let max_row = if self.alt_grid.is_some() { self.rows } else { self.scrollback.len() + self.rows };
+        let mut lines = Vec::new();
+        for r in start.1..=end.1.min(max_row.saturating_sub(1)) {
+            let Some(line) = self.abs_line(r) else { continue };
+            let c0 = if r == start.1 { start.0 } else { 0 };
+            let c1 = if r == end.1 {
+                end.0.min(line.len().saturating_sub(1))
+            } else {
+                line.len().saturating_sub(1)
+            };
+            if c0 <= c1 && c0 < line.len() {
+                let s: String = line[c0..=c1].iter().filter(|cell| cell.ch != '\0').map(|cell| cell.ch).collect();
+                lines.push(s.trim_end().to_string());
+            }
+        }
+        lines.join("\n")
+    }
+
+    pub fn resize(&mut self, cols: usize, rows: usize) {
+        let (cols, rows) = (cols.max(2), rows.max(2));
+        if cols == self.cols && rows == self.rows {
+            return;
+        }
+        let mut ng = vec![vec![self.blank(); cols]; rows];
+        for r in 0..rows.min(self.rows) {
+            for c in 0..cols.min(self.cols) {
+                ng[r][c] = self.grid[r][c];
+            }
+        }
+        self.cols = cols;
+        self.rows = rows;
+        self.grid = ng;
+        self.scroll_top = 0;
+        self.scroll_bottom = rows - 1;
+        self.cx = self.cx.min(cols - 1);
+        self.cy = self.cy.min(rows - 1);
+    }
+
+    fn newline(&mut self) {
+        let bot = self.scroll_bottom.min(self.rows - 1);
+        let top_idx = self.scroll_top.min(bot);
+        if self.cy == bot {
+            let removed = self.grid.remove(top_idx);
+            if top_idx == 0 && self.alt_grid.is_none() && self.scrollback_cap > 0 {
+                if self.scrollback.len() >= self.scrollback_cap {
+                    self.scrollback.pop_front();
+                }
+                self.scrollback.push_back(removed);
+            }
+            self.grid.insert(bot, vec![self.blank(); self.cols]);
+        } else if self.cy + 1 < self.rows {
+            self.cy += 1;
+        }
+    }
+}
+
+impl Perform for TermState {
+    fn print(&mut self, c: char) {
+        self.scroll_offset = 0;
+        let w = char_width(c);
+        if self.cx + w > self.cols {
+            if self.cx < self.cols {
+                self.grid[self.cy][self.cx] = self.blank();
+            }
+            self.cx = 0;
+            self.newline();
+        }
+        let (fg, bg) = if self.inverse { (self.bg, self.fg) } else { (self.fg, self.bg) };
+        self.grid[self.cy][self.cx] = Cell { ch: c, fg, bg, attrs: self.attrs };
+        if w == 2 && self.cx + 1 < self.cols {
+            self.grid[self.cy][self.cx + 1] = Cell { ch: '\0', fg, bg, attrs: self.attrs };
+        }
+        self.cx += w;
+    }
+
+    fn execute(&mut self, byte: u8) {
+        match byte {
+            0x07 => self.bell_until = Some(Instant::now() + Duration::from_millis(120)),
+            b'\n' => self.newline(),
+            b'\r' => self.cx = 0,
+            0x08 => self.cx = self.cx.saturating_sub(1),
+            b'\t' => self.cx = ((self.cx / 8 + 1) * 8).min(self.cols - 1),
+            _ => {}
+        }
+    }
+
+    fn esc_dispatch(&mut self, intermediates: &[u8], _: bool, byte: u8) {
+        if intermediates.is_empty() {
+            match byte {
+                b'7' => self.saved_cursor = (self.cx, self.cy),
+                b'8' => {
+                    self.cx = self.saved_cursor.0.min(self.cols - 1);
+                    self.cy = self.saved_cursor.1.min(self.rows - 1);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn osc_dispatch(&mut self, params: &[&[u8]], _: bool) {
+        if params.len() >= 2 && (params[0] == b"0" || params[0] == b"2") {
+            if let Ok(t) = std::str::from_utf8(params[1]) {
+                self.title = Some(t.to_string());
+            }
+        }
+    }
+
+    fn csi_dispatch(&mut self, params: &Params, intermediates: &[u8], _: bool, action: char) {
+        let p: Vec<u16> = params.iter().map(|s| s[0]).collect();
+        let first = p.first().copied().unwrap_or(0);
+        let blank = self.blank();
+
+        if intermediates == [b'>'] && action == 'u' {
+            self.kitty_kbd_stack.push(first);
+            return;
+        }
+        if intermediates == [b'<'] && action == 'u' {
+            let count = (first.max(1) as usize).min(self.kitty_kbd_stack.len());
+            for _ in 0..count { self.kitty_kbd_stack.pop(); }
+            return;
+        }
+        if intermediates == [b'?'] {
+            match first {
+                25 => match action { 'h' => self.cursor_visible = true, 'l' => self.cursor_visible = false, _ => {} },
+                1000 | 1002 | 1003 => match action { 'h' => self.mouse_mode = first, 'l' if self.mouse_mode == first => self.mouse_mode = 0, _ => {} },
+                1006 => match action { 'h' => self.mouse_sgr = true, 'l' => self.mouse_sgr = false, _ => {} },
+                1004 => match action { 'h' => self.focus_events = true, 'l' => self.focus_events = false, _ => {} },
+                2004 => match action { 'h' => self.bracketed_paste = true, 'l' => self.bracketed_paste = false, _ => {} },
+                1049 | 47 | 1047 => match action {
+                    'h' if self.alt_grid.is_none() => {
+                        let old = std::mem::replace(&mut self.grid, vec![vec![blank; self.cols]; self.rows]);
+                        self.alt_grid = Some(old);
+                        self.saved_cursor = (self.cx, self.cy);
+                        self.cx = 0; self.cy = 0; self.scroll_offset = 0;
                     }
-                }
-            });
+                    'l' => if let Some(orig) = self.alt_grid.take() {
+                        self.grid = orig;
+                        self.resize(self.cols, self.rows);
+                        self.cx = self.saved_cursor.0.min(self.cols - 1);
+                        self.cy = self.saved_cursor.1.min(self.rows - 1);
+                    },
+                    _ => {}
+                },
+                _ => {}
+            }
+            return;
         }
 
-        {
-            let tw = Rc::downgrade(split_tab);
-            let pw = Rc::downgrade(&pane);
-            pane.vte.connect_child_exited(move |_, _| {
-                if let (Some(t), Some(p)) = (tw.upgrade(), pw.upgrade()) {
-                    t.close_pane(&p);
+        match action {
+            'A' => self.cy = self.cy.saturating_sub(first.max(1) as usize),
+            'B' => self.cy = (self.cy + first.max(1) as usize).min(self.rows - 1),
+            'C' => self.cx = (self.cx + first.max(1) as usize).min(self.cols - 1),
+            'D' => self.cx = self.cx.saturating_sub(first.max(1) as usize),
+            'G' => self.cx = (first.max(1) as usize - 1).min(self.cols - 1),
+            'H' | 'f' => {
+                self.cy = (p.first().copied().unwrap_or(1).max(1) as usize - 1).min(self.rows - 1);
+                self.cx = (p.get(1).copied().unwrap_or(1).max(1) as usize - 1).min(self.cols - 1);
+            }
+            'J' => match first {
+                2 | 3 => {
+                    if first == 3 { self.scrollback.clear(); self.scroll_offset = 0; }
+                    self.grid = vec![vec![blank; self.cols]; self.rows];
+                    self.cx = 0; self.cy = 0;
                 }
-            });
-        }
-
-        {
-            let tw = Rc::downgrade(split_tab);
-            let pw = Rc::downgrade(&pane);
-            pane.vte.connect_key_press_event(move |vte, ev| {
-                let state = ev.state();
-                let ctrl = state.contains(ModifierType::CONTROL_MASK);
-                let shift = state.contains(ModifierType::SHIFT_MASK);
-                let key = ev.keyval();
-
-                if ctrl && shift {
-                    match key.to_unicode().map(|c| c.to_ascii_uppercase()) {
-                        Some('C') => {
-                            vte.copy_clipboard_format(Format::Text);
-                            return glib::Propagation::Stop;
-                        }
-                        Some('V') => {
-                            vte.paste_clipboard();
-                            return glib::Propagation::Stop;
-                        }
-                        Some('E') => {
-                            if let (Some(t), Some(p)) = (tw.upgrade(), pw.upgrade()) {
-                                t.split_pane(&p, gtk::Orientation::Horizontal);
-                            }
-                            return glib::Propagation::Stop;
-                        }
-                        Some('O') => {
-                            if let (Some(t), Some(p)) = (tw.upgrade(), pw.upgrade()) {
-                                t.split_pane(&p, gtk::Orientation::Vertical);
-                            }
-                            return glib::Propagation::Stop;
-                        }
-                        Some('W') => {
-                            if let (Some(t), Some(p)) = (tw.upgrade(), pw.upgrade()) {
-                                t.close_pane(&p);
-                            }
-                            return glib::Propagation::Stop;
-                        }
+                0 => {
+                    for c in self.cx..self.cols { self.grid[self.cy][c] = blank; }
+                    for r in (self.cy + 1)..self.rows { self.grid[r] = vec![blank; self.cols]; }
+                }
+                _ => {}
+            },
+            'K' => match first {
+                0 => for c in self.cx..self.cols { self.grid[self.cy][c] = blank; },
+                1 => for c in 0..=self.cx.min(self.cols - 1) { self.grid[self.cy][c] = blank; },
+                2 => self.grid[self.cy] = vec![blank; self.cols],
+                _ => {}
+            },
+            'd' => self.cy = (first.max(1) as usize - 1).min(self.rows - 1),
+            'r' if intermediates.is_empty() => {
+                let top = p.first().copied().unwrap_or(1).max(1) as usize - 1;
+                let bot = p.get(1).copied().unwrap_or(self.rows as u16).max(1) as usize - 1;
+                if top < bot && bot < self.rows { self.scroll_top = top; self.scroll_bottom = bot; }
+                else { self.scroll_top = 0; self.scroll_bottom = self.rows - 1; }
+                self.cx = 0; self.cy = 0;
+            }
+            '@' => {
+                let n = (first.max(1) as usize).min(self.cols - self.cx);
+                let row = &mut self.grid[self.cy];
+                row.drain((self.cols - n)..self.cols);
+                for _ in 0..n { row.insert(self.cx, blank); }
+            }
+            'P' => {
+                let n = (first.max(1) as usize).min(self.cols - self.cx);
+                let row = &mut self.grid[self.cy];
+                row.drain(self.cx..(self.cx + n));
+                row.resize(self.cols, blank);
+            }
+            'X' => for c in self.cx..(self.cx + (first.max(1) as usize).min(self.cols - self.cx)) { self.grid[self.cy][c] = blank; },
+            'L' => for _ in 0..(first.max(1) as usize).min(self.rows - self.cy) { self.grid.pop(); self.grid.insert(self.cy, vec![blank; self.cols]); },
+            'M' => {
+                let n = (first.max(1) as usize).min(self.rows - self.cy);
+                self.grid.drain(self.cy..(self.cy + n));
+                self.grid.resize(self.rows, vec![blank; self.cols]);
+            }
+            'S' => for _ in 0..(first.max(1) as usize).min(self.rows) {
+                let top = self.grid.remove(0);
+                if self.alt_grid.is_none() && self.scrollback_cap > 0 {
+                    if self.scrollback.len() >= self.scrollback_cap { self.scrollback.pop_front(); }
+                    self.scrollback.push_back(top);
+                }
+                self.grid.push(vec![blank; self.cols]);
+            },
+            'T' => for _ in 0..(first.max(1) as usize).min(self.rows) { self.grid.pop(); self.grid.insert(0, vec![blank; self.cols]); },
+            'm' => {
+                if p.is_empty() { self.fg = self.theme.fg; self.bg = self.theme.bg; self.inverse = false; self.attrs = 0; return; }
+                let mut i = 0;
+                while i < p.len() {
+                    match p[i] {
+                        0 => { self.fg = self.theme.fg; self.bg = self.theme.bg; self.inverse = false; self.attrs = 0; }
+                        1 => self.attrs |= 1,
+                        2 => self.attrs |= 2,
+                        4 => self.attrs |= 4,
+                        7 => self.inverse = true,
+                        9 => self.attrs |= 8,
+                        22 => self.attrs &= !3,
+                        24 => self.attrs &= !4,
+                        27 => self.inverse = false,
+                        29 => self.attrs &= !8,
+                        30..=37 => self.fg = self.theme.palette[(p[i] - 30) as usize],
+                        38 if p.get(i + 1) == Some(&5) && p.len() > i + 2 => { self.fg = color_256(p[i + 2], &self.theme.palette); i += 2; }
+                        38 if p.get(i + 1) == Some(&2) && p.len() > i + 4 => { self.fg = rgb_u32(p[i + 2], p[i + 3], p[i + 4]); i += 4; }
+                        39 => self.fg = self.theme.fg,
+                        40..=47 => self.bg = self.theme.palette[(p[i] - 40) as usize],
+                        48 if p.get(i + 1) == Some(&5) && p.len() > i + 2 => { self.bg = color_256(p[i + 2], &self.theme.palette); i += 2; }
+                        48 if p.get(i + 1) == Some(&2) && p.len() > i + 4 => { self.bg = rgb_u32(p[i + 2], p[i + 3], p[i + 4]); i += 4; }
+                        49 => self.bg = self.theme.bg,
+                        90..=97 => self.fg = self.theme.palette[(p[i] - 90 + 8) as usize],
+                        100..=107 => self.bg = self.theme.palette[(p[i] - 100 + 8) as usize],
                         _ => {}
                     }
+                    i += 1;
                 }
-
-                if ctrl && !shift {
-                    if let Some(p) = pw.upgrade() {
-                        match key.to_unicode() {
-                            Some('=') | Some('+') => {
-                                let next = (p.font_scale.get() + 0.1).min(2.5);
-                                p.font_scale.set(next);
-                                p.vte.set_font_scale(next);
-                                return glib::Propagation::Stop;
-                            }
-                            Some('-') => {
-                                let next = (p.font_scale.get() - 0.1).max(0.5);
-                                p.font_scale.set(next);
-                                p.vte.set_font_scale(next);
-                                return glib::Propagation::Stop;
-                            }
-                            Some('0') => {
-                                p.font_scale.set(1.0);
-                                p.vte.set_font_scale(1.0);
-                                return glib::Propagation::Stop;
-                            }
-                            _ => {}
-                        }
-                    }
-                }
-                glib::Propagation::Proceed
-            });
+            }
+            _ => {}
         }
+    }
+}
 
-        {
-            let tw = Rc::downgrade(split_tab);
-            let pw = Rc::downgrade(&pane);
-            pane.vte.connect_button_press_event(move |vte, ev| {
-                if ev.button() != 3 {
-                    return glib::Propagation::Proceed;
-                }
-                let menu = gtk::Menu::new();
-                let mi_copy = gtk::MenuItem::with_label("Copy (Ctrl+Shift+C)");
-                {
-                    let v = vte.clone();
-                    mi_copy.connect_activate(move |_| v.copy_clipboard_format(Format::Text));
-                }
-                menu.append(&mi_copy);
+pub struct Pane {
+    pub id: usize,
+    pub state: Arc<Mutex<TermState>>,
+    pub tx: SyncSender<Vec<u8>>,
+    pub master: Box<dyn MasterPty + Send>,
+    pub rect: Rect,
+    pub bootstrapped: bool,
+    pub sel_start: Option<(usize, usize)>,
+    pub sel_end: Option<(usize, usize)>,
+}
 
-                let mi_paste = gtk::MenuItem::with_label("Paste (Ctrl+Shift+V)");
-                {
-                    let v = vte.clone();
-                    mi_paste.connect_activate(move |_| v.paste_clipboard());
-                }
-                menu.append(&mi_paste);
-                menu.append(&gtk::SeparatorMenuItem::new());
+impl Pane {
+    pub fn spawn(
+        id: usize,
+        cols: usize,
+        rows: usize,
+        scrollback_cap: usize,
+        theme: ThemeSpec,
+        exec_cmd: Option<&str>,
+        proxy: EventLoopProxy<(usize, bool)>,
+    ) -> Self {
+        let pty_sys = native_pty_system();
+        let sz = PtySize { rows: rows as u16, cols: cols as u16, pixel_width: 0, pixel_height: 0 };
+        let pair = pty_sys.openpty(sz).unwrap();
 
-                let mi_sr = gtk::MenuItem::with_label("Split Right (Ctrl+Shift+E)");
-                {
-                    let (t, p) = (tw.clone(), pw.clone());
-                    mi_sr.connect_activate(move |_| {
-                        if let (Some(t), Some(p)) = (t.upgrade(), p.upgrade()) {
-                            t.split_pane(&p, gtk::Orientation::Horizontal);
-                        }
-                    });
-                }
-                menu.append(&mi_sr);
-
-                let mi_sd = gtk::MenuItem::with_label("Split Down (Ctrl+Shift+O)");
-                {
-                    let (t, p) = (tw.clone(), pw.clone());
-                    mi_sd.connect_activate(move |_| {
-                        if let (Some(t), Some(p)) = (t.upgrade(), p.upgrade()) {
-                            t.split_pane(&p, gtk::Orientation::Vertical);
-                        }
-                    });
-                }
-                menu.append(&mi_sd);
-
-                let mi_cl = gtk::MenuItem::with_label("Close Split (Ctrl+Shift+W)");
-                {
-                    let (t, p) = (tw.clone(), pw.clone());
-                    mi_cl.connect_activate(move |_| {
-                        if let (Some(t), Some(p)) = (t.upgrade(), p.upgrade()) {
-                            t.close_pane(&p);
-                        }
-                    });
-                }
-                menu.append(&mi_cl);
-
-                menu.show_all();
-                menu.popup_at_pointer(Some(ev));
-                glib::Propagation::Stop
-            });
-        }
-
-        let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/bash".to_string());
-        let home = dirs::home_dir().unwrap_or_else(|| std::path::PathBuf::from("/"));
-        let work_dir = cwd.unwrap_or_else(|| home.to_str().unwrap_or("/"));
-        let args: Vec<String> = match cmd {
-            Some(c) => vec![shell, "-lc".to_string(), c.to_string()],
-            None => vec![shell],
+        let shell = env::var("SHELL").unwrap_or_else(|_| "/bin/bash".into());
+        let mut cmd = if let Some(c) = exec_cmd {
+            let mut b = CommandBuilder::new(&shell);
+            b.arg("-lc");
+            b.arg(c);
+            b
+        } else {
+            CommandBuilder::new(&shell)
         };
-        let argv: Vec<&Path> = args.iter().map(Path::new).collect();
+        if let Ok(home) = env::var("HOME") {
+            cmd.cwd(home);
+        }
+        cmd.env("TERM", "xterm-256color");
+        cmd.env("COLORTERM", "truecolor");
+        let _ = pair.slave.spawn_command(cmd).unwrap();
 
-        pane.vte.spawn_async(
-            PtyFlags::DEFAULT,
-            Some(work_dir),
-            &argv,
-            &[],
-            glib::SpawnFlags::DEFAULT,
-            Some(Box::new(|| {})),
-            -1,
-            gtk::gio::Cancellable::NONE,
-            None,
-        );
-        pane
-    }
+        let state = Arc::new(Mutex::new(TermState::new(cols, rows, scrollback_cap, theme)));
+        let st_bg = state.clone();
+        let mut reader = pair.master.try_clone_reader().unwrap();
+        let mut writer = pair.master.take_writer().unwrap();
+        let (tx, rx) = mpsc::sync_channel::<Vec<u8>>(256);
 
-    pub fn apply_preferences(&self) {
-        let font_str = get_setting("font").unwrap_or_else(|| "Monospace 11".to_string());
-        let desc = FontDescription::from_string(&font_str);
-        self.vte.set_font(Some(&desc));
-
-        let lines: i64 = get_setting("scrollback_lines")
-            .and_then(|s| s.parse().ok())
-            .unwrap_or(10000);
-        self.vte.set_scrollback_lines(lines);
-
-        let theme = get_setting("theme").unwrap_or_else(|| "Coil Dark".to_string());
-        apply_vte_theme(&self.vte, &theme);
-    }
-
-    pub fn send_command(&self, text: &str) {
-        let payload = format!("{}\n", text.trim_end_matches('\n'));
-        self.vte.feed_child(payload.as_bytes());
-        self.vte.grab_focus();
-    }
-}
-
-pub struct SplitTab {
-    pub container: gtk::Box,
-    pub title_label: gtk::Label,
-    pub custom_title: Cell<bool>,
-    pub panes: RefCell<Vec<Rc<TerminalPane>>>,
-    pub active_pane: RefCell<Option<Rc<TerminalPane>>>,
-    on_exit: RefCell<Option<Box<dyn Fn(&Rc<SplitTab>)>>>,
-}
-
-impl SplitTab {
-    pub fn new(
-        title: &str,
-        cmd: Option<&str>,
-        on_exit: Box<dyn Fn(&Rc<SplitTab>)>,
-    ) -> Rc<Self> {
-        let container = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        let title_label = gtk::Label::new(Some(title));
-
-        let tab = Rc::new(Self {
-            container,
-            title_label,
-            custom_title: Cell::new(false),
-            panes: RefCell::new(Vec::new()),
-            active_pane: RefCell::new(None),
-            on_exit: RefCell::new(Some(on_exit)),
+        thread::spawn(move || {
+            while let Ok(chunk) = rx.recv() {
+                if writer.write_all(&chunk).is_err() || writer.flush().is_err() {
+                    break;
+                }
+            }
         });
 
-        let first = TerminalPane::new(&tab, cmd, None);
-        tab.panes.borrow_mut().push(first.clone());
-        *tab.active_pane.borrow_mut() = Some(first.clone());
-        tab.container.pack_start(&first.frame, true, true, 0);
-        tab.refresh_borders();
-        tab
-    }
-
-    pub fn build_tab_header(self: &Rc<Self>, parent_win: &gtk::Window) -> gtk::Box {
-        let tab_box = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-        let ebox = gtk::EventBox::new();
-        ebox.add(&self.title_label);
-        ebox.set_tooltip_text(Some("Double-click to rename tab"));
-
-        {
-            let tw = Rc::downgrade(self);
-            let win = parent_win.clone();
-            ebox.connect_button_press_event(move |_, ev| {
-                if ev.event_type() == EventType::DoubleButtonPress {
-                    if let Some(tab) = tw.upgrade() {
-                        let dlg = gtk::Dialog::with_buttons(
-                            Some("Rename Tab"),
-                            Some(&win),
-                            gtk::DialogFlags::MODAL,
-                            &[("Cancel", gtk::ResponseType::Cancel), ("OK", gtk::ResponseType::Ok)],
-                        );
-                        dlg.set_default_size(340, 110);
-                        let entry = gtk::Entry::new();
-                        entry.set_text(&tab.title_label.text());
-                        entry.set_hexpand(true);
-                        entry.set_margin(12);
-                        {
-                            let d = dlg.clone();
-                            entry.connect_activate(move |_| d.response(gtk::ResponseType::Ok));
-                        }
-                        dlg.content_area().add(&entry);
-                        dlg.show_all();
-                        entry.grab_focus();
-                        if dlg.run() == gtk::ResponseType::Ok {
-                            let name = entry.text().trim().to_string();
-                            if !name.is_empty() {
-                                tab.custom_title.set(true);
-                                tab.title_label.set_text(&name);
-                            } else {
-                                tab.custom_title.set(false);
-                            }
-                        }
-                        dlg.close();
-                    }
-                    return glib::Propagation::Stop;
+        thread::spawn(move || {
+            let mut parser = Parser::new();
+            let mut buf = [0u8; 8192];
+            while let Ok(n) = reader.read(&mut buf) {
+                if n == 0 {
+                    break;
                 }
-                glib::Propagation::Proceed
-            });
-        }
-
-        let btn_close = gtk::Button::from_icon_name(Some("window-close-symbolic"), gtk::IconSize::Menu);
-        btn_close.set_relief(gtk::ReliefStyle::None);
-        {
-            let tw = Rc::downgrade(self);
-            btn_close.connect_clicked(move |_| {
-                if let Some(tab) = tw.upgrade() {
-                    if let Some(cb) = tab.on_exit.borrow().as_ref() {
-                        cb(&tab);
+                {
+                    let mut st = st_bg.lock().unwrap();
+                    for &b in &buf[..n] {
+                        parser.advance(&mut *st, b);
                     }
                 }
-            });
-        }
-
-        tab_box.pack_start(&ebox, false, false, 0);
-        tab_box.pack_start(&btn_close, false, false, 0);
-        tab_box.show_all();
-        tab_box
-    }
-
-    pub fn is_active_bootstrapped(&self) -> bool {
-        self.active_pane.borrow().as_ref().map(|p| p.bootstrapped.get()).unwrap_or(false)
-    }
-
-    pub fn set_active_bootstrapped(&self, val: bool) {
-        if let Some(p) = self.active_pane.borrow().as_ref() {
-            p.bootstrapped.set(val);
-        }
-    }
-
-    pub fn set_active_pane(&self, pane: &Rc<TerminalPane>) {
-        if let Ok(mut ap) = self.active_pane.try_borrow_mut() { *ap = Some(pane.clone()); }
-        self.refresh_borders();
-    }
-
-    fn refresh_borders(&self) {
-        let panes = self.panes.borrow();
-        let multi = panes.len() > 1;
-        let active_ptr = self.active_pane.borrow().clone().as_ref().map(Rc::as_ptr);
-        for p in panes.iter() {
-            let ctx = p.frame.style_context();
-            if multi && active_ptr == Some(Rc::as_ptr(p)) {
-                ctx.add_class("suggested-action");
-            } else {
-                ctx.remove_class("suggested-action");
+                let _ = proxy.send_event((id, false));
             }
+            let _ = proxy.send_event((id, true));
+        });
+
+        Self {
+            id,
+            state,
+            tx,
+            master: pair.master,
+            rect: Rect { x: 0, y: 0, w: 800, h: 500 },
+            bootstrapped: false,
+            sel_start: None,
+            sel_end: None,
         }
     }
 
-    pub fn on_pane_title(&self, pane: &Rc<TerminalPane>, raw_title: &str) {
-        if self.custom_title.get() || raw_title.is_empty() {
-            return;
-        }
-        let is_active = self
-            .active_pane
-            .borrow()
-            .as_ref()
-            .map(|p| Rc::ptr_eq(p, pane))
-            .unwrap_or(false);
-        if !is_active {
-            return;
-        }
-        let first = raw_title.split(':').next().unwrap_or(raw_title).trim();
-        let mut clean = if first.is_empty() {
-            raw_title.trim().to_string()
-        } else {
-            first.to_string()
-        };
-        if clean.chars().count() > 28 {
-            clean = format!("{}...", clean.chars().take(25).collect::<String>());
-        }
-        self.title_label.set_text(&clean);
-    }
-
-    pub fn split_pane(self: &Rc<Self>, target: &Rc<TerminalPane>, orientation: gtk::Orientation) {
-        let Some(parent) = target.frame.parent() else { return };
-        let new_pane = TerminalPane::new(self, None, None);
-        self.panes.borrow_mut().push(new_pane.clone());
-
-        let paned = gtk::Paned::new(orientation);
-        if let Ok(pp) = parent.clone().downcast::<gtk::Paned>() {
-            let is_first = pp.child1().map(|c| c == target.frame).unwrap_or(false);
-            let alloc = target.frame.allocation();
-            pp.remove(&target.frame);
-            paned.pack1(&target.frame, true, false);
-            paned.pack2(&new_pane.frame, true, false);
-            if is_first {
-                pp.pack1(&paned, true, false);
-            } else {
-                pp.pack2(&paned, true, false);
-            }
-            let pos = if orientation == gtk::Orientation::Horizontal {
-                alloc.width() / 2
-            } else {
-                alloc.height() / 2
-            };
-            paned.set_position(pos.max(80));
-        } else {
-            let alloc = self.container.allocation();
-            self.container.remove(&target.frame);
-            paned.pack1(&target.frame, true, false);
-            paned.pack2(&new_pane.frame, true, false);
-            self.container.pack_start(&paned, true, true, 0);
-            let pos = if orientation == gtk::Orientation::Horizontal {
-                alloc.width() / 2
-            } else {
-                alloc.height() / 2
-            };
-            paned.set_position(pos.max(80));
-        }
-
-        self.container.show_all();
-        self.set_active_pane(&new_pane);
-        new_pane.vte.grab_focus();
-    }
-
-    pub fn close_pane(self: &Rc<Self>, target: &Rc<TerminalPane>) {
-        let empty = {
-            let mut panes = self.panes.borrow_mut();
-            let Some(idx) = panes.iter().position(|p| Rc::ptr_eq(p, target)) else { return };
-            panes.remove(idx);
-            panes.is_empty()
-        };
-        if empty {
-            if let Some(cb) = self.on_exit.borrow().as_ref() {
-                cb(self);
-            }
-            return;
-        }
-        if let Some(parent) = target.frame.parent() {
-            if let Ok(pp) = parent.downcast::<gtk::Paned>() {
-                let c1 = pp.child1();
-                let c2 = pp.child2();
-                let sib = if c1.as_ref() == Some(target.frame.upcast_ref()) { c2 } else { c1 };
-                pp.remove(&target.frame);
-                if let Some(ref s) = sib {
-                    pp.remove(s);
-                }
-                if let Some(gp) = pp.parent() {
-                    if let Ok(gpp) = gp.clone().downcast::<gtk::Paned>() {
-                        let is_first = gpp.child1().map(|c| c == pp).unwrap_or(false);
-                        gpp.remove(&pp);
-                        if let Some(s) = sib {
-                            if is_first {
-                                gpp.pack1(&s, true, false);
-                            } else {
-                                gpp.pack2(&s, true, false);
-                            }
-                        }
-                    } else {
-                        self.container.remove(&pp);
-                        if let Some(s) = sib {
-                            self.container.pack_start(&s, true, true, 0);
-                        }
-                    }
-                }
-            }
-        }
-        let next = self.panes.borrow().last().cloned();
-        if let Some(ref n) = next {
-            *self.active_pane.borrow_mut() = Some(n.clone());
-            self.refresh_borders();
-            self.container.show_all();
-            n.vte.grab_focus();
-        }
-    }
-
-    pub fn apply_preferences(&self) {
-        for p in self.panes.borrow().iter() {
-            p.apply_preferences();
+    pub fn write_bytes(&self, data: &[u8]) {
+        if !data.is_empty() {
+            let _ = self.tx.try_send(data.to_vec());
         }
     }
 
     pub fn send_command(&self, text: &str) {
-        if let Some(p) = self.active_pane.borrow().clone() {
-            p.send_command(text);
+        let mut payload = text.trim_end_matches('\n').as_bytes().to_vec();
+        payload.push(b'\n');
+        self.state.lock().unwrap().scroll_offset = 0;
+        self.write_bytes(&payload);
+    }
+}
+
+pub enum Node {
+    Empty,
+    Leaf(Pane),
+    Split {
+        vertical: bool,
+        ratio: f32,
+        a: Box<Node>,
+        b: Box<Node>,
+    },
+}
+
+impl Node {
+    pub fn layout(&mut self, r: Rect, pad: usize, cw: usize, ch: usize) {
+        match self {
+            Node::Empty => {}
+            Node::Leaf(p) => {
+                p.rect = r;
+                let cols = (r.w.saturating_sub(pad * 2) / cw).max(2);
+                let rows = (r.h.saturating_sub(pad * 2) / ch).max(2);
+                let mut st = p.state.lock().unwrap();
+                if st.cols != cols || st.rows != rows {
+                    st.resize(cols, rows);
+                    let _ = p.master.resize(PtySize {
+                        rows: rows as u16,
+                        cols: cols as u16,
+                        pixel_width: 0,
+                        pixel_height: 0,
+                    });
+                }
+            }
+            Node::Split { vertical, ratio, a, b } => {
+                let gap = 2;
+                if *vertical {
+                    let avail = r.w.saturating_sub(gap);
+                    let w1 = ((avail as f32 * *ratio).round() as usize).clamp(20, avail.saturating_sub(20).max(20));
+                    let w2 = avail.saturating_sub(w1);
+                    a.layout(Rect { x: r.x, y: r.y, w: w1, h: r.h }, pad, cw, ch);
+                    b.layout(Rect { x: r.x + w1 + gap, y: r.y, w: w2, h: r.h }, pad, cw, ch);
+                } else {
+                    let avail = r.h.saturating_sub(gap);
+                    let h1 = ((avail as f32 * *ratio).round() as usize).clamp(20, avail.saturating_sub(20).max(20));
+                    let h2 = avail.saturating_sub(h1);
+                    a.layout(Rect { x: r.x, y: r.y, w: r.w, h: h1 }, pad, cw, ch);
+                    b.layout(Rect { x: r.x, y: r.y + h1 + gap, w: r.w, h: h2 }, pad, cw, ch);
+                }
+            }
         }
     }
 
-    pub fn focus_active(&self) {
-        let pane = self.active_pane.borrow().clone();
-        if let Some(p) = pane {
-            p.vte.grab_focus();
+    pub fn find_mut(&mut self, id: usize) -> Option<&mut Pane> {
+        match self {
+            Node::Leaf(p) if p.id == id => Some(p),
+            Node::Empty | Node::Leaf(_) => None,
+            Node::Split { a, b, .. } => a.find_mut(id).or_else(|| b.find_mut(id)),
+        }
+    }
+
+    pub fn collect_panes<'a>(&'a self, out: &mut Vec<&'a Pane>) {
+        match self {
+            Node::Empty => {}
+            Node::Leaf(p) => out.push(p),
+            Node::Split { a, b, .. } => {
+                a.collect_panes(out);
+                b.collect_panes(out);
+            }
+        }
+    }
+
+    pub fn collect_panes_mut<'a>(&'a mut self, out: &mut Vec<&'a mut Pane>) {
+        match self {
+            Node::Empty => {}
+            Node::Leaf(p) => out.push(p),
+            Node::Split { a, b, .. } => {
+                a.collect_panes_mut(out);
+                b.collect_panes_mut(out);
+            }
+        }
+    }
+
+    pub fn split_pane(
+        &mut self,
+        target: usize,
+        vertical: bool,
+        new_id: usize,
+        scrollback_cap: usize,
+        theme: ThemeSpec,
+        proxy: &EventLoopProxy<(usize, bool)>,
+    ) -> bool {
+        if let Node::Leaf(p) = self {
+            if p.id == target {
+                let old = std::mem::replace(self, Node::Empty);
+                let second = Node::Leaf(Pane::spawn(new_id, 80, 24, scrollback_cap, theme, None, proxy.clone()));
+                *self = Node::Split { vertical, ratio: 0.5, a: Box::new(old), b: Box::new(second) };
+                return true;
+            }
+            return false;
+        }
+        if let Node::Split { a, b, .. } = self {
+            return a.split_pane(target, vertical, new_id, scrollback_cap, theme, proxy)
+                || b.split_pane(target, vertical, new_id, scrollback_cap, theme, proxy);
+        }
+        false
+    }
+
+    pub fn first_id(&self) -> usize {
+        match self {
+            Node::Empty => 0,
+            Node::Leaf(p) => p.id,
+            Node::Split { a, .. } => a.first_id(),
+        }
+    }
+
+
+}
+
+pub fn close_pane(node: Node, target: usize) -> (Option<Node>, bool) {
+    match node {
+        Node::Leaf(p) if p.id == target => (None, true),
+        Node::Empty => (None, false),
+        Node::Leaf(p) => (Some(Node::Leaf(p)), false),
+        Node::Split { vertical, ratio, a, b } => {
+            let (na, done_a) = close_pane(*a, target);
+            if done_a {
+                return match na {
+                    Some(left) => (Some(Node::Split { vertical, ratio, a: Box::new(left), b }), true),
+                    None => (Some(*b), true),
+                };
+            }
+            let (nb, done_b) = close_pane(*b, target);
+            if done_b {
+                return match nb {
+                    Some(right) => (Some(Node::Split { vertical, ratio, a: na.map(Box::new).unwrap(), b: Box::new(right) }), true),
+                    None => (na, true),
+                };
+            }
+            (Some(Node::Split { vertical, ratio, a: Box::new(na.unwrap()), b: Box::new(nb.unwrap()) }), false)
         }
     }
 }

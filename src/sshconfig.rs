@@ -1,11 +1,10 @@
-use regex::Regex;
 use std::collections::HashMap;
+use std::env;
 use std::fs::{read_to_string, Permissions};
 use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process::Command;
-use std::sync::OnceLock;
 
 #[derive(Debug, Clone)]
 pub struct SshHost {
@@ -23,29 +22,58 @@ impl SshHost {
 }
 
 pub fn ssh_config_path() -> PathBuf {
-    dirs::home_dir()
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join(".ssh/config")
+    PathBuf::from(env::var("HOME").unwrap_or_else(|_| ".".into())).join(".ssh/config")
 }
 
-fn host_re() -> &'static Regex {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"^(\s*)([Hh][Oo][Ss][Tt])(\s*=\s*|\s+)(.*?)\s*$").unwrap())
+fn split_kv(line: &str) -> Option<(&str, &str, &str, &str)> {
+    let trimmed_end = line.trim_end_matches(|c| c == '\r' || c == '\n');
+    let indent_len = trimmed_end.len() - trimmed_end.trim_start().len();
+    let indent = &trimmed_end[..indent_len];
+    let rest = &trimmed_end[indent_len..];
+    if rest.is_empty() || rest.starts_with('#') {
+        return None;
+    }
+    let key_end = rest.find(|c: char| c.is_whitespace() || c == '=' || c == '#')?;
+    if key_end == 0 {
+        return None;
+    }
+    let key = &rest[..key_end];
+    let after_key = &rest[key_end..];
+    let mut val_start = 0;
+    let mut saw_eq = false;
+    for (i, ch) in after_key.char_indices() {
+        if ch == '=' && !saw_eq {
+            saw_eq = true;
+            val_start = i + 1;
+        } else if ch.is_whitespace() {
+            val_start = i + ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+    if val_start == 0 {
+        return None;
+    }
+    let sep = &after_key[..val_start];
+    let val = after_key[val_start..].trim();
+    Some((indent, key, sep, val))
 }
 
-fn match_re() -> &'static Regex {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"^\s*[Mm][Aa][Tt][Cc][Hh](\s|=)").unwrap())
+fn parse_host_line(line: &str) -> Option<(&str, &str, &str, &str)> {
+    let (indent, key, sep, val) = split_kv(line)?;
+    if key.eq_ignore_ascii_case("host") {
+        Some((indent, key, sep, val))
+    } else {
+        None
+    }
 }
 
-fn opt_re() -> &'static Regex {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"^(\s*)([^\s=#]+)(\s*=\s*|\s+)(.*?)\s*$").unwrap())
+fn is_match_line(line: &str) -> bool {
+    split_kv(line).map(|(_, k, _, _)| k.eq_ignore_ascii_case("match")).unwrap_or(false)
 }
 
 fn read_lines() -> Vec<String> {
-    let path = ssh_config_path();
-    let Ok(content) = read_to_string(path) else {
+    let Ok(content) = read_to_string(ssh_config_path()) else {
         return Vec::new();
     };
     let mut lines = Vec::new();
@@ -76,8 +104,7 @@ fn scan(lines: &[String]) -> Vec<Block> {
         if s.is_empty() || s.starts_with('#') {
             continue;
         }
-        let trimmed = raw.trim_end_matches(|c| c == '\r' || c == '\n');
-        if let Some(caps) = host_re().captures(trimmed) {
+        if let Some((_, _, _, patterns)) = parse_host_line(raw) {
             if let Some(mut b) = cur.take() {
                 b.end = i;
                 blocks.push(b);
@@ -85,9 +112,9 @@ fn scan(lines: &[String]) -> Vec<Block> {
             cur = Some(Block {
                 start: i,
                 end: lines.len(),
-                patterns: caps[4].to_string(),
+                patterns: patterns.to_string(),
             });
-        } else if match_re().is_match(raw) {
+        } else if is_match_line(raw) {
             if let Some(mut b) = cur.take() {
                 b.end = i;
                 blocks.push(b);
@@ -113,19 +140,8 @@ fn scan(lines: &[String]) -> Vec<Block> {
 fn block_options(lines: &[String], b: &Block) -> Vec<(usize, String, String, String, String)> {
     let mut out = Vec::new();
     for i in (b.start + 1)..b.end {
-        let line = lines[i].trim_end_matches(|c| c == '\r' || c == '\n');
-        let s = line.trim();
-        if s.is_empty() || s.starts_with('#') {
-            continue;
-        }
-        if let Some(caps) = opt_re().captures(line) {
-            out.push((
-                i,
-                caps[1].to_string(),
-                caps[2].to_string(),
-                caps[3].to_string(),
-                caps[4].to_string(),
-            ));
+        if let Some((ind, k, sep, v)) = split_kv(&lines[i]) {
+            out.push((i, ind.to_string(), k.to_string(), sep.to_string(), v.to_string()));
         }
     }
     out
@@ -255,9 +271,8 @@ pub fn update_host(
     }
 
     if new_name != original_name {
-        let trimmed = lines[start].trim_end_matches(|c| c == '\r' || c == '\n');
-        if let Some(caps) = host_re().captures(trimmed) {
-            lines[start] = format!("{}{}{}{}{}", &caps[1], &caps[2], &caps[3], new_name, eol);
+        if let Some((ind, k, sep, _)) = parse_host_line(&lines[start]) {
+            lines[start] = format!("{ind}{k}{sep}{new_name}{eol}");
         }
     }
 

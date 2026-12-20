@@ -1,12 +1,10 @@
-use regex::Regex;
-use rusqlite::{params, Connection, Result as SqlResult};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
+use std::env;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 const DEFAULT_LIBRARY: &str = include_str!("../assets/default_library.json");
-
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Oneliner {
@@ -33,8 +31,8 @@ pub struct Recipe {
     pub oneliners: Vec<String>,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
-struct LibraryExport {
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct LibraryStore {
     #[serde(default)]
     oneliners: Vec<Oneliner>,
     #[serde(default)]
@@ -42,70 +40,50 @@ struct LibraryExport {
 }
 
 pub fn db_dir() -> PathBuf {
-    dirs::config_dir()
-        .unwrap_or_else(|| PathBuf::from("."))
+    env::var("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| PathBuf::from(env::var("HOME").unwrap_or_else(|_| ".".into())).join(".config"))
         .join("coil")
 }
 
-fn db_path() -> PathBuf {
-    db_dir().join("coil.db")
+fn lib_path() -> PathBuf {
+    db_dir().join("library.json")
 }
 
-pub fn open_db() -> SqlResult<Connection> {
-    let dir = db_dir();
-    let _ = fs::create_dir_all(&dir);
-    let conn = Connection::open(db_path())?;
-    conn.execute_batch("PRAGMA foreign_keys = ON;")?;
-    Ok(conn)
+fn settings_path() -> PathBuf {
+    db_dir().join("settings.json")
+}
+
+fn load_lib() -> LibraryStore {
+    let Ok(raw) = fs::read_to_string(lib_path()) else {
+        return LibraryStore::default();
+    };
+    serde_json::from_str(&raw).unwrap_or_default()
+}
+
+fn save_lib(lib: &LibraryStore) -> Result<(), String> {
+    let _ = fs::create_dir_all(db_dir());
+    let json = serde_json::to_string_pretty(lib).map_err(|e| e.to_string())?;
+    fs::write(lib_path(), json).map_err(|e| e.to_string())
+}
+
+fn load_settings() -> HashMap<String, String> {
+    let Ok(raw) = fs::read_to_string(settings_path()) else {
+        return HashMap::new();
+    };
+    serde_json::from_str(&raw).unwrap_or_default()
+}
+
+fn save_settings(map: &HashMap<String, String>) {
+    let _ = fs::create_dir_all(db_dir());
+    if let Ok(json) = serde_json::to_string_pretty(map) {
+        let _ = fs::write(settings_path(), json);
+    }
 }
 
 pub fn init_db() -> Result<(), String> {
-    let conn = open_db().map_err(|e| e.to_string())?;
-    conn.execute_batch(
-        "CREATE TABLE IF NOT EXISTS oneliners (
-            id          INTEGER PRIMARY KEY AUTOINCREMENT,
-            name        TEXT NOT NULL UNIQUE,
-            command     TEXT NOT NULL,
-            category    TEXT DEFAULT '',
-            description TEXT DEFAULT '',
-            pinned      INTEGER DEFAULT 0
-        );
-        CREATE TABLE IF NOT EXISTS recipes (
-            id     INTEGER PRIMARY KEY AUTOINCREMENT,
-            name   TEXT NOT NULL UNIQUE,
-            pinned INTEGER DEFAULT 0
-        );
-        CREATE TABLE IF NOT EXISTS recipe_oneliners (
-            recipe_id   INTEGER REFERENCES recipes(id) ON DELETE CASCADE,
-            oneliner_id INTEGER REFERENCES oneliners(id) ON DELETE CASCADE,
-            sort_order  INTEGER DEFAULT 0,
-            PRIMARY KEY (recipe_id, oneliner_id)
-        );
-        CREATE TABLE IF NOT EXISTS settings (
-            key   TEXT PRIMARY KEY,
-            value TEXT
-        );",
-    )
-    .map_err(|e| e.to_string())?;
-
-    for tbl in ["oneliners", "recipes"] {
-        let mut stmt = conn
-            .prepare(&format!("PRAGMA table_info({tbl})"))
-            .map_err(|e| e.to_string())?;
-        let cols: Vec<String> = stmt
-            .query_map([], |r| r.get::<_, String>(1))
-            .map_err(|e| e.to_string())?
-            .filter_map(|r| r.ok())
-            .collect();
-        if !cols.iter().any(|c| c == "pinned") {
-            conn.execute(
-                &format!("ALTER TABLE {tbl} ADD COLUMN pinned INTEGER DEFAULT 0"),
-                [],
-            )
-            .map_err(|e| e.to_string())?;
-        }
-    }
-
+    let _ = fs::create_dir_all(db_dir());
+    let mut settings = load_settings();
     let defaults = [
         ("font", "Monospace 11"),
         ("scrollback_lines", "10000"),
@@ -114,22 +92,18 @@ pub fn init_db() -> Result<(), String> {
         ("bootstrap_smart", "true"),
         ("dropdown_mode", "false"),
         ("dropdown_height", "50"),
+        ("dropdown_hotkey", "F12"),
         ("theme", "Coil Dark"),
         ("sidebar_visible", "true"),
     ];
     for (k, v) in defaults {
-        conn.execute(
-            "INSERT OR IGNORE INTO settings (key, value) VALUES (?1, ?2)",
-            params![k, v],
-        )
-        .map_err(|e| e.to_string())?;
+        settings.entry(k.to_string()).or_insert_with(|| v.to_string());
     }
+    save_settings(&settings);
 
-    if get_setting("library_seeded").as_deref() != Some("true") {
-        let count: i64 = conn
-            .query_row("SELECT COUNT(*) FROM oneliners", [], |r| r.get(0))
-            .unwrap_or(0);
-        if count == 0 {
+    if settings.get("library_seeded").map(|s| s.as_str()) != Some("true") {
+        let lib = load_lib();
+        if lib.oneliners.is_empty() && lib.recipes.is_empty() {
             let _ = import_json_str(DEFAULT_LIBRARY, false);
         }
         save_setting("library_seeded", "true");
@@ -138,72 +112,27 @@ pub fn init_db() -> Result<(), String> {
 }
 
 pub fn get_setting(key: &str) -> Option<String> {
-    let conn = open_db().ok()?;
-    conn.query_row("SELECT value FROM settings WHERE key = ?1", params![key], |r| r.get(0))
-        .ok()
+    load_settings().get(key).cloned()
 }
 
 pub fn save_setting(key: &str, value: &str) {
-    if let Ok(conn) = open_db() {
-        let _ = conn.execute(
-            "INSERT INTO settings (key, value) VALUES (?1, ?2)
-             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-            params![key, value],
-        );
-    }
+    let mut map = load_settings();
+    map.insert(key.to_string(), value.to_string());
+    save_settings(&map);
 }
 
 pub fn get_oneliners() -> Vec<Oneliner> {
-    let Ok(conn) = open_db() else { return vec![] };
-    let Ok(mut stmt) = conn.prepare(
-        "SELECT id, name, command, COALESCE(category, ''), COALESCE(description, ''), COALESCE(pinned, 0)
-         FROM oneliners ORDER BY category, name",
-    ) else {
-        return vec![];
-    };
-    let rows = stmt.query_map([], |r| {
-        Ok(Oneliner {
-            id: r.get(0)?,
-            name: r.get(1)?,
-            command: r.get(2)?,
-            category: r.get(3)?,
-            description: r.get(4)?,
-            pinned: r.get(5)?,
-        })
-    });
-    match rows {
-        Ok(iter) => iter.filter_map(|r| r.ok()).collect(),
-        Err(_) => vec![],
-    }
+    let mut list = load_lib().oneliners;
+    list.sort_by(|a, b| a.category.cmp(&b.category).then_with(|| a.name.cmp(&b.name)));
+    list
 }
 
 pub fn oneliner_exists(name: &str) -> bool {
-    let Ok(conn) = open_db() else { return false };
-    conn.query_row("SELECT 1 FROM oneliners WHERE name = ?1", params![name], |r| r.get::<_, i64>(0))
-        .is_ok()
+    load_lib().oneliners.iter().any(|o| o.name == name)
 }
 
 pub fn recipe_exists(name: &str) -> bool {
-    let Ok(conn) = open_db() else { return false };
-    conn.query_row("SELECT 1 FROM recipes WHERE name = ?1", params![name], |r| r.get::<_, i64>(0))
-        .is_ok()
-}
-
-pub fn recipes_using(name: &str) -> Vec<String> {
-    let Ok(conn) = open_db() else { return vec![] };
-    let Ok(mut stmt) = conn.prepare(
-        "SELECT r.name FROM recipes r
-         JOIN recipe_oneliners ro ON r.id = ro.recipe_id
-         JOIN oneliners o ON o.id = ro.oneliner_id
-         WHERE o.name = ?1 ORDER BY r.name",
-    ) else {
-        return vec![];
-    };
-    let rows = stmt.query_map(params![name], |r| r.get::<_, String>(0));
-    match rows {
-        Ok(iter) => iter.filter_map(|r| r.ok()).collect(),
-        Err(_) => vec![],
-    }
+    load_lib().recipes.iter().any(|r| r.name == name)
 }
 
 pub fn save_oneliner(
@@ -222,84 +151,58 @@ pub fn save_oneliner(
             return Err(format!("A one-liner named '{name}' already exists."));
         }
     }
-    let conn = open_db().map_err(|e| e.to_string())?;
+    let mut lib = load_lib();
     if let Some(orig) = original_name.filter(|o| *o != name) {
-        conn.execute(
-            "UPDATE oneliners SET name=?1, command=?2, category=?3, description=?4 WHERE name=?5",
-            params![name, command, category, description, orig],
-        )
-        .map_err(|e| e.to_string())?;
-        conn.execute(
-            "UPDATE settings SET value=?1 WHERE key='bootstrap_script' AND value=?2",
-            params![name, orig],
-        )
-        .map_err(|e| e.to_string())?;
+        if let Some(ol) = lib.oneliners.iter_mut().find(|o| o.name == orig) {
+            ol.name = name.to_string();
+            ol.command = command.to_string();
+            ol.category = category.to_string();
+            ol.description = description.to_string();
+        }
+        for r in &mut lib.recipes {
+            for step in &mut r.oneliners {
+                if step == orig {
+                    *step = name.to_string();
+                }
+            }
+        }
+        if get_setting("bootstrap_script").as_deref() == Some(orig) {
+            save_setting("bootstrap_script", name);
+        }
+    } else if let Some(ol) = lib.oneliners.iter_mut().find(|o| o.name == name) {
+        ol.command = command.to_string();
+        ol.category = category.to_string();
+        ol.description = description.to_string();
     } else {
-        conn.execute(
-            "INSERT INTO oneliners (name, command, category, description) VALUES (?1, ?2, ?3, ?4)
-             ON CONFLICT(name) DO UPDATE SET
-               command=excluded.command,
-               category=excluded.category,
-               description=excluded.description",
-            params![name, command, category, description],
-        )
-        .map_err(|e| e.to_string())?;
+        let next_id = lib.oneliners.iter().map(|o| o.id).max().unwrap_or(0) + 1;
+        lib.oneliners.push(Oneliner {
+            id: next_id,
+            name: name.to_string(),
+            command: command.to_string(),
+            category: category.to_string(),
+            description: description.to_string(),
+            pinned: 0,
+        });
     }
-    Ok(())
+    save_lib(&lib)
 }
 
 pub fn delete_oneliner(name: &str) {
-    if let Ok(conn) = open_db() {
-        let _ = conn.execute("DELETE FROM oneliners WHERE name = ?1", params![name]);
-        let _ = conn.execute(
-            "UPDATE settings SET value = '' WHERE key = 'bootstrap_script' AND value = ?1",
-            params![name],
-        );
+    let mut lib = load_lib();
+    lib.oneliners.retain(|o| o.name != name);
+    for r in &mut lib.recipes {
+        r.oneliners.retain(|step| step != name);
+    }
+    let _ = save_lib(&lib);
+    if get_setting("bootstrap_script").as_deref() == Some(name) {
+        save_setting("bootstrap_script", "");
     }
 }
 
 pub fn get_recipes() -> Vec<Recipe> {
-    let Ok(conn) = open_db() else { return vec![] };
-    let Ok(mut stmt) = conn.prepare(
-        "SELECT r.id, r.name, COALESCE(r.pinned, 0), o.name
-         FROM recipes r
-         LEFT JOIN recipe_oneliners ro ON r.id = ro.recipe_id
-         LEFT JOIN oneliners o ON o.id = ro.oneliner_id
-         ORDER BY r.name, ro.sort_order",
-    ) else {
-        return vec![];
-    };
-    let mut order: Vec<i64> = Vec::new();
-    let mut map: HashMap<i64, Recipe> = HashMap::new();
-    if let Ok(rows) = stmt.query_map([], |r| {
-        Ok((
-            r.get::<_, i64>(0)?,
-            r.get::<_, String>(1)?,
-            r.get::<_, i64>(2)?,
-            r.get::<_, Option<String>>(3)?,
-        ))
-    }) {
-        for (id, name, pinned, ol_name) in rows.flatten() {
-            if !map.contains_key(&id) {
-                order.push(id);
-                map.insert(
-                    id,
-                    Recipe {
-                        id,
-                        name,
-                        pinned,
-                        oneliners: Vec::new(),
-                    },
-                );
-            }
-            if let Some(ol) = ol_name {
-                if let Some(rec) = map.get_mut(&id) {
-                    rec.oneliners.push(ol);
-                }
-            }
-        }
-    }
-    order.into_iter().filter_map(|id| map.remove(&id)).collect()
+    let mut list = load_lib().recipes;
+    list.sort_by(|a, b| a.name.cmp(&b.name));
+    list
 }
 
 pub fn save_recipe(
@@ -310,130 +213,133 @@ pub fn save_recipe(
 ) -> Result<(), String> {
     if original_name != Some(name) {
         if oneliner_exists(name) {
-return Err(format!("'{name}' is already used by a one-liner."));
+            return Err(format!("'{name}' is already used by a one-liner."));
+        }
+        if recipe_exists(name) && (original_name.is_some() || !overwrite) {
+            return Err(format!("A recipe named '{name}' already exists."));
+        }
+    }
+    let mut lib = load_lib();
+    let valid: HashSet<String> = lib.oneliners.iter().map(|o| o.name.clone()).collect();
+    let filtered: Vec<String> = oneliner_names.iter().filter(|n| valid.contains(*n)).cloned().collect();
+
+    if let Some(orig) = original_name.filter(|o| *o != name) {
+        if let Some(r) = lib.recipes.iter_mut().find(|r| r.name == orig) {
+            r.name = name.to_string();
+            r.oneliners = filtered;
+        }
+    } else if let Some(r) = lib.recipes.iter_mut().find(|r| r.name == name) {
+        r.oneliners = filtered;
+    } else {
+        let next_id = lib.recipes.iter().map(|r| r.id).max().unwrap_or(0) + 1;
+        lib.recipes.push(Recipe {
+            id: next_id,
+            name: name.to_string(),
+            pinned: 0,
+            oneliners: filtered,
+        });
+    }
+    save_lib(&lib)
 }
-if recipe_exists(name) && (original_name.is_some() || !overwrite) {
-return Err(format!("A recipe named '{name}' already exists."));
-}
-}
-let conn = open_db().map_err(|e| e.to_string())?;
-if let Some(orig) = original_name.filter(|o| *o != name) {
-conn.execute("UPDATE recipes SET name=?1 WHERE name=?2", params![name, orig])
-.map_err(|e| e.to_string())?;
-} else {
-conn.execute(
-"INSERT INTO recipes (name) VALUES (?1) ON CONFLICT(name) DO NOTHING",
-params![name],
-)
-.map_err(|e| e.to_string())?;
-}
-let recipe_id: i64 = conn
-.query_row("SELECT id FROM recipes WHERE name=?1", params![name], |r| r.get(0))
-.map_err(|e| e.to_string())?;
-conn.execute("DELETE FROM recipe_oneliners WHERE recipe_id=?1", params![recipe_id])
-.map_err(|e| e.to_string())?;
-for (i, ol_name) in oneliner_names.iter().enumerate() {
-if let Ok(ol_id) = conn.query_row(
-"SELECT id FROM oneliners WHERE name=?1",
-params![ol_name.as_str()],
-|r| r.get::<_, i64>(0),
-) {
-conn.execute(
-"INSERT INTO recipe_oneliners (recipe_id, oneliner_id, sort_order) VALUES (?1, ?2, ?3)",
-params![recipe_id, ol_id, i as i64],
-)
-.map_err(|e| e.to_string())?;
-}
-}
-Ok(())
-}
+
 pub fn delete_recipe(name: &str) {
-if let Ok(conn) = open_db() {
-let _ = conn.execute("DELETE FROM recipes WHERE name = ?1", params![name]);
+    let mut lib = load_lib();
+    lib.recipes.retain(|r| r.name != name);
+    let _ = save_lib(&lib);
 }
-}
+
 pub fn toggle_pin(name: &str, item_type: &str) {
-let tbl = if item_type == "recipe" { "recipes" } else { "oneliners" };
-if let Ok(conn) = open_db() {
-if let Ok(cur) = conn.query_row(
-&format!("SELECT pinned FROM {tbl} WHERE name=?1"),
-params![name],
-|r| r.get::<_, i64>(0),
-) {
-let new_val = if cur != 0 { 0 } else { 1 };
-let _ = conn.execute(
-&format!("UPDATE {tbl} SET pinned=?1 WHERE name=?2"),
-params![new_val, name],
-);
+    let mut lib = load_lib();
+    if item_type == "recipe" {
+        if let Some(r) = lib.recipes.iter_mut().find(|r| r.name == name) {
+            r.pinned = if r.pinned != 0 { 0 } else { 1 };
+        }
+    } else if let Some(o) = lib.oneliners.iter_mut().find(|o| o.name == name) {
+        o.pinned = if o.pinned != 0 { 0 } else { 1 };
+    }
+    let _ = save_lib(&lib);
 }
-}
-}
-pub fn export_json_file(path: &Path) -> Result<(), String> {
-let data = LibraryExport {
-oneliners: get_oneliners(),
-recipes: get_recipes(),
-};
-let json = serde_json::to_string_pretty(&data).map_err(|e| e.to_string())?;
-fs::write(path, json).map_err(|e| e.to_string())?;
-Ok(())
-}
-pub fn import_json_file(path: &Path, overwrite: bool) -> Result<(usize, usize), String> {
-let raw = fs::read_to_string(path).map_err(|e| e.to_string())?;
-import_json_str(&raw, overwrite)
-}
+
 pub fn import_json_str(raw: &str, overwrite: bool) -> Result<(usize, usize), String> {
-let lib: LibraryExport = serde_json::from_str(raw).map_err(|e| e.to_string())?;
-let mut added = 0;
-let mut skipped = 0;
-for ol in lib.oneliners {
-if (oneliner_exists(ol.name.as_str()) && !overwrite) || recipe_exists(ol.name.as_str()) {
-skipped += 1;
-continue;
+    let incoming: LibraryStore = serde_json::from_str(raw).map_err(|e| e.to_string())?;
+    let mut added = 0;
+    let mut skipped = 0;
+    for ol in incoming.oneliners {
+        if (oneliner_exists(&ol.name) && !overwrite) || recipe_exists(&ol.name) {
+            skipped += 1;
+            continue;
+        }
+        if save_oneliner(&ol.name, &ol.command, &ol.category, &ol.description, None, true).is_ok() {
+            if ol.pinned != 0 {
+                let mut lib = load_lib();
+                if let Some(item) = lib.oneliners.iter_mut().find(|o| o.name == ol.name) {
+                    item.pinned = 1;
+                    let _ = save_lib(&lib);
+                }
+            }
+            added += 1;
+        }
+    }
+    for r in incoming.recipes {
+        if (recipe_exists(&r.name) && !overwrite) || oneliner_exists(&r.name) {
+            skipped += 1;
+            continue;
+        }
+        if save_recipe(&r.name, &r.oneliners, None, true).is_ok() {
+            if r.pinned != 0 {
+                let mut lib = load_lib();
+                if let Some(item) = lib.recipes.iter_mut().find(|x| x.name == r.name) {
+                    item.pinned = 1;
+                    let _ = save_lib(&lib);
+                }
+            }
+            added += 1;
+        }
+    }
+    Ok((added, skipped))
 }
-if save_oneliner(&ol.name, &ol.command, &ol.category, &ol.description, None, true).is_ok() {
-if ol.pinned != 0 {
-if let Ok(conn) = open_db() {
-let _ = conn.execute(
-"UPDATE oneliners SET pinned=1 WHERE name=?1",
-params![&ol.name],
-);
+
+fn is_env_char(b: u8) -> bool {
+    b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_'
 }
-}
-added += 1;
-}
-}
-for r in lib.recipes {
-if (recipe_exists(r.name.as_str()) && !overwrite) || oneliner_exists(r.name.as_str()) {
-skipped += 1;
-continue;
-}
-if save_recipe(&r.name, &r.oneliners, None, true).is_ok() {
-if r.pinned != 0 {
-if let Ok(conn) = open_db() {
-let _ = conn.execute(
-"UPDATE recipes SET pinned=1 WHERE name=?1",
-params![&r.name],
-);
-}
-}
-added += 1;
-}
-}
-Ok((added, skipped))
-}
+
 fn uses_bootstrap_vars(command: &str, bootstrap_cmd: &str) -> bool {
-    let assign_re = Regex::new(r"(?m)^\s*(?:export\s+)?([A-Z][A-Z0-9_]{2,})=").unwrap();
     let mut provided = HashSet::new();
-    for cap in assign_re.captures_iter(bootstrap_cmd) {
-        provided.insert(cap[1].to_string());
+    for line in bootstrap_cmd.lines() {
+        let trimmed = line.trim_start();
+        let rest = trimmed.strip_prefix("export ").map(str::trim_start).unwrap_or(trimmed);
+        if let Some((lhs, _)) = rest.split_once('=') {
+            let bytes = lhs.as_bytes();
+            if bytes.len() >= 3 && bytes[0].is_ascii_uppercase() && bytes.iter().all(|&b| is_env_char(b)) {
+                provided.insert(lhs.to_string());
+            }
+        }
     }
     if provided.is_empty() {
         return false;
     }
-    let use_re = Regex::new(r"\$\{?([A-Z][A-Z0-9_]{2,})\b").unwrap();
-    for cap in use_re.captures_iter(command) {
-        if provided.contains(&cap[1]) {
-            return true;
+    let bytes = command.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'$' {
+            let mut start = i + 1;
+            if start < bytes.len() && bytes[start] == b'{' {
+                start += 1;
+            }
+            let mut end = start;
+            while end < bytes.len() && is_env_char(bytes[end]) {
+                end += 1;
+            }
+            if end > start && bytes[start].is_ascii_uppercase() {
+                if let Ok(var) = std::str::from_utf8(&bytes[start..end]) {
+                    if provided.contains(var) {
+                        return true;
+                    }
+                }
+            }
+            i = end;
+        } else {
+            i += 1;
         }
     }
     false
@@ -448,16 +354,10 @@ pub fn apply_bootstrap(command: &str) -> String {
     if script_name.is_empty() {
         return command.to_string();
     }
-    let Ok(conn) = open_db() else { return command.to_string() };
-    let Ok(boot_raw) = conn.query_row(
-        "SELECT command FROM oneliners WHERE name=?1",
-        params![script_name],
-
-        |r| r.get::<_, String>(0),
-    ) else {
+    let Some(ol) = load_lib().oneliners.into_iter().find(|o| o.name == script_name) else {
         return command.to_string();
     };
-    let boot_cmd = boot_raw.trim();
+    let boot_cmd = ol.command.trim();
     if boot_cmd.is_empty() || command.trim() == boot_cmd || command.trim_start().starts_with(boot_cmd) {
         return command.to_string();
     }
@@ -465,6 +365,5 @@ pub fn apply_bootstrap(command: &str) -> String {
     if smart && !uses_bootstrap_vars(command, boot_cmd) {
         return command.to_string();
     }
-    format!("{boot_cmd}
-{command}")
+    format!("{boot_cmd}\n{command}")
 }

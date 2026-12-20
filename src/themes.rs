@@ -1,95 +1,87 @@
-use gtk::gdk::RGBA;
-use std::str::FromStr;
-use vte::{Terminal, TerminalExt};
-
+#[derive(Clone, Copy)]
 pub struct ThemeSpec {
     pub name: &'static str,
-    pub fg: &'static str,
-    pub bg: &'static str,
-    pub palette: [&'static str; 16],
+    pub fg: u32,
+    pub bg: u32,
+    pub cursor: u32,
+    pub palette: [u32; 16],
 }
 
 pub const THEMES: &[ThemeSpec] = &[
     ThemeSpec {
         name: "Coil Dark",
-        fg: "#e5e7eb",
-        bg: "#111318",
+        fg: 0xe5e7eb,
+        bg: 0x111318,
+        cursor: 0x60a5fa,
         palette: [
-            "#1f2937", "#ef4444", "#22c55e", "#eab308",
-            "#3b82f6", "#a855f7", "#06b6d4", "#d1d5db",
-            "#4b5563", "#f87171", "#4ade80", "#facc15",
-            "#60a5fa", "#c084fc", "#22d3ee", "#f9fafb",
+            0x1f2937, 0xef4444, 0x22c55e, 0xeab308,
+            0x3b82f6, 0xa855f7, 0x06b6d4, 0xd1d5db,
+            0x4b5563, 0xf87171, 0x4ade80, 0xfacc15,
+            0x60a5fa, 0xc084fc, 0x22d3ee, 0xf9fafb,
         ],
     },
     ThemeSpec {
         name: "Tesla Cobalt",
-        fg: "#e0f2fe",
-        bg: "#081426",
+        fg: 0xe0f2fe,
+        bg: 0x081426,
+        cursor: 0x38bdf8,
         palette: [
-            "#0f2544", "#fb7185", "#34d399", "#fbbf24",
-            "#38bdf8", "#818cf8", "#22d3ee", "#bae6fd",
-            "#1e3a5f", "#fda4af", "#6ee7b7", "#fde047",
-            "#7dd3fc", "#a5b4fc", "#67e8f9", "#f0f9ff",
+            0x0f2544, 0xfb7185, 0x34d399, 0xfbbf24,
+            0x38bdf8, 0x818cf8, 0x22d3ee, 0xbae6fd,
+            0x1e3a5f, 0xfda4af, 0x6ee7b7, 0xfde047,
+            0x7dd3fc, 0xa5b4fc, 0x67e8f9, 0xf0f9ff,
         ],
     },
     ThemeSpec {
         name: "Matrix Green",
-        fg: "#4ade80",
-        bg: "#050a06",
+        fg: 0x4ade80,
+        bg: 0x050a06,
+        cursor: 0x4ade80,
         palette: [
-            "#0a180d", "#ef4444", "#22c55e", "#a3e635",
-            "#10b981", "#34d399", "#2dd4bf", "#86efac",
-            "#14331b", "#f87171", "#4ade80", "#bef264",
-            "#34d399", "#6ee7b7", "#5eead4", "#dcfce7",
+            0x0a180d, 0xef4444, 0x22c55e, 0xa3e635,
+            0x10b981, 0x34d399, 0x2dd4bf, 0x86efac,
+            0x14331b, 0xf87171, 0x4ade80, 0xbef264,
+            0x34d399, 0x6ee7b7, 0x5eead4, 0xdcfce7,
         ],
     },
     ThemeSpec {
         name: "Solarized Dark",
-        fg: "#839496",
-        bg: "#002b36",
+        fg: 0x839496,
+        bg: 0x002b36,
+        cursor: 0x93a1a1,
         palette: [
-            "#073642", "#dc322f", "#859900", "#b58900",
-            "#268bd2", "#d33682", "#2aa198", "#eee8d5",
-            "#002b36", "#cb4b16", "#586e75", "#657b83",
-            "#839496", "#6c71c4", "#93a1a1", "#fdf6e3",
+            0x073642, 0xdc322f, 0x859900, 0xb58900,
+            0x268bd2, 0xd33682, 0x2aa198, 0xeee8d5,
+            0x002b36, 0xcb4b16, 0x586e75, 0x657b83,
+            0x839496, 0x6c71c4, 0x93a1a1, 0xfdf6e3,
         ],
     },
     ThemeSpec {
         name: "Monokai",
-        fg: "#f8f8f2",
-        bg: "#1e1f1c",
+        fg: 0xf8f8f2,
+        bg: 0x1e1f1c,
+        cursor: 0xf8f8f2,
         palette: [
-            "#272822", "#f92672", "#a6e22e", "#f4bf75",
-            "#66d9ef", "#ae81ff", "#a1efe4", "#f8f8f2",
-            "#75715e", "#f92672", "#a6e22e", "#f4bf75",
-            "#66d9ef", "#ae81ff", "#a1efe4", "#f9f8f5",
+            0x272822, 0xf92672, 0xa6e22e, 0xf4bf75,
+            0x66d9ef, 0xae81ff, 0xa1efe4, 0xf8f8f2,
+            0x75715e, 0xf92672, 0xa6e22e, 0xf4bf75,
+            0x66d9ef, 0xae81ff, 0xa1efe4, 0xf9f8f5,
         ],
     },
     ThemeSpec {
         name: "Classic Light",
-        fg: "#1e293b",
-        bg: "#f8fafc",
+        fg: 0x1e293b,
+        bg: 0xf8fafc,
+        cursor: 0x2563eb,
         palette: [
-            "#1e293b", "#dc2626", "#16a34a", "#ca8a04",
-            "#2563eb", "#9333ea", "#0891b2", "#cbd5e1",
-            "#475569", "#ef4444", "#22c55e", "#eab308",
-            "#3b82f6", "#a855f7", "#06b6d4", "#0f172a",
+            0x1e293b, 0xdc2626, 0x16a34a, 0xca8a04,
+            0x2563eb, 0x9333ea, 0x0891b2, 0xcbd5e1,
+            0x475569, 0xef4444, 0x22c55e, 0xeab308,
+            0x3b82f6, 0xa855f7, 0x06b6d4, 0x0f172a,
         ],
     },
 ];
 
-pub fn apply_vte_theme(term: &Terminal, theme_name: &str) {
-    let spec = THEMES
-        .iter()
-        .find(|t| t.name == theme_name)
-        .unwrap_or(&THEMES[0]);
-
-    let fg = RGBA::from_str(spec.fg).unwrap_or_else(|_| RGBA::new(0.9, 0.9, 0.9, 1.0));
-    let bg = RGBA::from_str(spec.bg).unwrap_or_else(|_| RGBA::new(0.07, 0.08, 0.09, 1.0));
-    let pal: Vec<RGBA> = spec
-        .palette
-        .iter()
-        .map(|h| RGBA::from_str(h).unwrap_or_else(|_| RGBA::new(0.5, 0.5, 0.5, 1.0)))
-        .collect();
-    term.set_colors(Some(&fg), Some(&bg), &pal);
+pub fn get_theme(name: &str) -> ThemeSpec {
+    THEMES.iter().copied().find(|t| t.name == name).unwrap_or(THEMES[0])
 }
