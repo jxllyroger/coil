@@ -430,6 +430,119 @@ impl App {
         fill_rect(&mut buf, w, h, 4, by + 3, 28, 24, if self.sidebar_open { 0x2563eb } else { 0x27272a });
         draw_text(&mut buf, w, h, &self.fonts, &mut self.glyph_cache, 12, by + 20, 30, 14.0, 0xffffff, "★");
 
+        fill_rect(&mut buf, w, h, 36, by + 3, 56, 24, if self.ssh_menu_open { 0x2563eb } else { 0x27272a });
+        draw_text(&mut buf, w, h, &self.fonts, &mut self.glyph_cache, 43, by + 20, 90, 12.5, 0xffffff, if self.dropdown_mode { "SSH ▴" } else { "SSH ▾" });
+
+        let menu_btn_x = w.saturating_sub(34);
+        fill_rect(&mut buf, w, h, menu_btn_x, by + 3, 30, 24, if self.right_menu_open { 0x2563eb } else { 0x27272a });
+        draw_text(&mut buf, w, h, &self.fonts, &mut self.glyph_cache, menu_btn_x + 9, by + 20, w, 14.0, 0xffffff, "☰");
+
+        let mut tx = 98usize;
+        let max_tab_area = menu_btn_x.saturating_sub(34);
+        let tab_w = if self.tabs.is_empty() { 120 } else { (max_tab_area.saturating_sub(tx) / self.tabs.len()).clamp(80, 180) };
+        for (i, tab) in self.tabs.iter().enumerate() {
+            if tx + 40 >= max_tab_area { break; }
+            let x1 = (tx + tab_w).min(max_tab_area);
+            let act = i == self.active_tab;
+            fill_rect(&mut buf, w, h, tx, by + 3, x1 - tx, 26, if act { self.theme.bg } else { 0x1e2028 });
+            stroke_rect(&mut buf, w, h, tx, by + 3, x1 - tx, 26, 0x3f3f46);
+            if act { fill_rect(&mut buf, w, h, tx, if self.dropdown_mode { by + 27 } else { by + 3 }, x1 - tx, 2, 0x60a5fa); }
+            draw_text(&mut buf, w, h, &self.fonts, &mut self.glyph_cache, tx + 8, by + 20, x1.saturating_sub(20), 12.5, if act { 0xffffff } else { 0xa1a1aa }, &tab.title);
+            draw_text(&mut buf, w, h, &self.fonts, &mut self.glyph_cache, x1.saturating_sub(15), by + 19, x1, 12.0, 0x9ca3af, "x");
+            tx = x1 + 3;
+        }
+        fill_rect(&mut buf, w, h, tx, by + 4, 24, 22, 0x27272a);
+        draw_text(&mut buf, w, h, &self.fonts, &mut self.glyph_cache, tx + 7, by + 20, tx + 22, 14.0, 0xffffff, "+");
+
+        if self.sidebar_open {
+            fill_rect(&mut buf, w, h, 0, cy, SIDEBAR_W, ch_avail, 0x18181b);
+            fill_rect(&mut buf, w, h, SIDEBAR_W - 1, cy, 1, ch_avail, 0x3f3f46);
+            let fy = cy + 8;
+            fill_rect(&mut buf, w, h, 8, fy, SIDEBAR_W - 16, 26, 0x27272a);
+            stroke_rect(&mut buf, w, h, 8, fy, SIDEBAR_W - 16, 26, if self.sidebar_focus_filter { 0x60a5fa } else { 0x3f3f46 });
+            let flbl = if self.sidebar_filter.is_empty() && !self.sidebar_focus_filter {
+                "Filter playbooks...".into()
+            } else if self.sidebar_focus_filter {
+                format!("{}|", self.sidebar_filter)
+            } else {
+                self.sidebar_filter.clone()
+            };
+            draw_text(&mut buf, w, h, &self.fonts, &mut self.glyph_cache, 14, fy + 18, SIDEBAR_W - 14, 12.5, if self.sidebar_filter.is_empty() { 0x9ca3af } else { 0xffffff }, &flbl);
+
+            let list_y = fy + 34;
+            let bot_bar_y = cy + ch_avail.saturating_sub(36);
+            for (i, row) in self.sidebar_rows.iter().enumerate() {
+                let ry = list_y + i * 24;
+                if ry + 22 > bot_bar_y { break; }
+                if hit(self.cursor_px.0, self.cursor_px.1, 4, ry, SIDEBAR_W - 8, 22) {
+                    fill_rect(&mut buf, w, h, 4, ry, SIDEBAR_W - 8, 22, 0x27272a);
+                }
+                let col = if row.kind == "folder" { 0x60a5fa } else { 0xe5e7eb };
+                draw_text(&mut buf, w, h, &self.fonts, &mut self.glyph_cache, 10, ry + 16, SIDEBAR_W - 10, 12.5, col, &row.label);
+            }
+
+            fill_rect(&mut buf, w, h, 8, bot_bar_y, 92, 26, if self.broadcast { 0xdc2626 } else { 0x27272a });
+            draw_text(&mut buf, w, h, &self.fonts, &mut self.glyph_cache, 14, bot_bar_y + 18, 98, 11.5, 0xffffff, if self.broadcast { "Bcast: ON" } else { "Bcast: OFF" });
+            fill_rect(&mut buf, w, h, 104, bot_bar_y, 82, 26, 0x27272a);
+            draw_text(&mut buf, w, h, &self.fonts, &mut self.glyph_cache, 110, bot_bar_y + 18, 184, 11.5, 0xffffff, "One-Liners");
+            fill_rect(&mut buf, w, h, 190, bot_bar_y, 72, 26, 0x27272a);
+            draw_text(&mut buf, w, h, &self.fonts, &mut self.glyph_cache, 198, bot_bar_y + 18, 260, 11.5, 0xffffff, "Recipes");
+        }
+        if let Some(tab) = self.tabs.get(self.active_tab) {
+            let mut panes = Vec::new();
+            tab.root.collect_panes(&mut panes);
+            let multi = panes.len() > 1;
+            for p in panes {
+                let r = p.rect;
+                let act = p.id == tab.active_id;
+                fill_rect(&mut buf, w, h, r.x, r.y, r.w, r.h, self.theme.bg);
+                if multi {
+                    stroke_rect(&mut buf, w, h, r.x, r.y, r.w, r.h, if act { 0x60a5fa } else { 0x3f3f46 });
+                }
+                let st = p.state.lock().unwrap();
+                for row in 0..st.rows {
+                    let Some(line) = st.visible_line(row) else { continue };
+                    let abs_r = st.visible_to_abs(row);
+                    for col in 0..st.cols.min(line.len()) {
+                        let cell = line[col];
+                        let sel = if let (Some(a), Some(b)) = (p.sel_start, p.sel_end) {
+                            if a != b {
+                                let (s, e) = if (a.1, a.0) <= (b.1, b.0) { (a, b) } else { (b, a) };
+                                (abs_r, col) >= (s.1, s.0) && (abs_r, col) <= (e.1, e.0)
+                            } else { false }
+                        } else { false };
+                        let is_cur = act && st.cursor_visible && st.scroll_offset == 0 && row == st.cy && col == st.cx;
+                        let bg = if sel { 0x52525b } else if is_cur { self.theme.cursor } else { cell.bg };
+                        let mut base_fg = cell.fg;
+                        if (cell.attrs & 1) != 0 {
+                            if let Some(idx) = self.theme.palette[..8].iter().position(|&c| c == base_fg) {
+                                base_fg = self.theme.palette[idx + 8];
+                            }
+                        }
+                        if (cell.attrs & 2) != 0 {
+                            base_fg = blend(bg, base_fg, 140);
+                        }
+                        let fg = if sel { 0xffffff } else if is_cur { self.theme.bg } else { base_fg };
+                        let px0 = r.x + 8 + col * self.cell_w;
+                        let py0 = r.y + 8 + row * self.cell_h;
+                        if bg != self.theme.bg {
+                            fill_rect(&mut buf, w, h, px0, py0, self.cell_w, self.cell_h, bg);
+                        }
+                        if cell.ch != ' ' && cell.ch != '\0' {
+                            let s = cell.ch.to_string();
+                            draw_text(&mut buf, w, h, &self.fonts, &mut self.glyph_cache, px0, py0 + self.cell_h - 4, r.x + r.w, self.font_size, fg, &s);
+                        }
+                        if (cell.attrs & 4) != 0 {
+                            fill_rect(&mut buf, w, h, px0, py0 + self.cell_h.saturating_sub(2), self.cell_w, 1, fg);
+                        }
+                        if (cell.attrs & 8) != 0 {
+                            fill_rect(&mut buf, w, h, px0, py0 + self.cell_h / 2, self.cell_w, 1, fg);
+                        }
+                    }
+                }
+            }
+        }
+
         if self.ssh_menu_open {
             let hosts: Vec<_> = parse_ssh_config().into_iter().filter(|h| !h.host.contains('*') && !h.host.contains('?')).collect();
             let mw = 240usize;
@@ -450,6 +563,7 @@ impl App {
                 }
             }
         }
+
         if self.right_menu_open {
             let mw = 160usize;
             let mx = w.saturating_sub(mw + 4);
@@ -464,6 +578,7 @@ impl App {
                 draw_text(&mut buf, w, h, &self.fonts, &mut self.glyph_cache, mx + 12, ry + 17, mx + mw - 8, 13.0, 0xffffff, lbl);
             }
         }
+
         render_overlay(&mut buf, w, h, &self.fonts, &mut self.glyph_cache, &self.views);
         let _ = buf.present();
     }
