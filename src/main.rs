@@ -12,7 +12,7 @@ use crate::db::{
 use crate::sshconfig::parse_ssh_config;
 use crate::terminal::{close_pane, Node, Pane, Rect};
 use crate::themes::{get_theme, ThemeSpec};
-use crate::ui::{draw_text, fill_rect, hit, load_fonts, stroke_rect, GlyphCache};
+use crate::ui::{blend, draw_text, fill_rect, hit, load_fonts, stroke_rect, GlyphCache};
 use crate::views::{
     extract_vars, handle_overlay_click, handle_overlay_key, render_overlay, OverlayAction, Screen,
     VarPrompt, ViewState,
@@ -522,7 +522,16 @@ impl App {
                         } else { false };
                         let is_cur = act && st.cursor_visible && st.scroll_offset == 0 && row == st.cy && col == st.cx;
                         let bg = if sel { 0x52525b } else if is_cur { self.theme.cursor } else { cell.bg };
-                        let fg = if sel { 0xffffff } else if is_cur { self.theme.bg } else { cell.fg };
+                        let mut base_fg = cell.fg;
+                        if (cell.attrs & 1) != 0 {
+                            if let Some(idx) = self.theme.palette[..8].iter().position(|&c| c == base_fg) {
+                                base_fg = self.theme.palette[idx + 8];
+                            }
+                        }
+                        if (cell.attrs & 2) != 0 {
+                            base_fg = blend(bg, base_fg, 140);
+                        }
+                        let fg = if sel { 0xffffff } else if is_cur { self.theme.bg } else { base_fg };
                         let px0 = r.x + 8 + col * self.cell_w;
                         let py0 = r.y + 8 + row * self.cell_h;
                         if bg != self.theme.bg {
@@ -531,6 +540,12 @@ impl App {
                         if cell.ch != ' ' && cell.ch != '\0' {
                             let s = cell.ch.to_string();
                             draw_text(&mut buf, w, h, &self.fonts, &mut self.glyph_cache, px0, py0 + self.cell_h - 4, r.x + r.w, self.font_size, fg, &s);
+                        }
+                        if (cell.attrs & 4) != 0 {
+                            fill_rect(&mut buf, w, h, px0, py0 + self.cell_h.saturating_sub(2), self.cell_w, 1, fg);
+                        }
+                        if (cell.attrs & 8) != 0 {
+                            fill_rect(&mut buf, w, h, px0, py0 + self.cell_h / 2, self.cell_w, 1, fg);
                         }
                     }
                 }
