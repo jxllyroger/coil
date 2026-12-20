@@ -508,12 +508,6 @@ impl SplitTab {
         }
     }
 
-    pub fn broadcast_command(&self, text: &str) {
-        for p in self.panes.borrow().iter() {
-            p.send_command(text);
-        }
-    }
-
     pub fn focus_active(&self) {
         let pane = self.active_pane.borrow().clone();
         if let Some(p) = pane {

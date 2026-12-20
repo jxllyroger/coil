@@ -46,7 +46,7 @@ fn parse_hotkey(spec: &str) -> Option<(u16, u32)> {
         "return" | "enter" => 0xff0d,
         "escape" | "esc" => 0xff1b,
         "tab" => 0xff09,
-        s if s.len() == 1 => s.chars().next().unwrap() as u32,
+        s if s.chars().count() == 1 => s.to_ascii_lowercase().chars().next().unwrap() as u32,
         _ => return None,
     };
 

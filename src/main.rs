@@ -122,7 +122,8 @@ struct AppState {
 impl AppState {
     fn current_tab(&self) -> Option<Rc<SplitTab>> {
         let idx = self.notebook.current_page()?;
-        self.tabs.borrow().get(idx as usize).cloned()
+        let page = self.notebook.nth_page(Some(idx))?;
+        self.tabs.borrow().iter().find(|t| t.container.upcast_ref::<gtk::Widget>() == &page).cloned()
     }
 
     fn add_terminal_tab(self: &Rc<Self>, title: &str, cmd: Option<&str>) -> Rc<SplitTab> {
@@ -149,15 +150,15 @@ impl AppState {
     }
 
     fn close_tab(self: &Rc<Self>, target: &Rc<SplitTab>) {
-        let pos = self.tabs.borrow().iter().position(|t| Rc::ptr_eq(t, target));
-        if let Some(idx) = pos {
-            self.tabs.borrow_mut().remove(idx);
-            self.notebook.remove_page(Some(idx as u32));
+        let page_idx = self.notebook.page_num(&target.container);
+        self.tabs.borrow_mut().retain(|t| !Rc::ptr_eq(t, target));
+        if let Some(idx) = page_idx {
+            self.notebook.remove_page(Some(idx));
             let rem = self.tabs.borrow().len();
             if rem > 0 {
-                let target_idx = idx.min(rem - 1) as u32;
+                let target_idx = idx.min((rem - 1) as u32);
                 self.notebook.set_current_page(Some(target_idx));
-                if let Some(t) = self.tabs.borrow().get(target_idx as usize) {
+                if let Some(t) = self.current_tab() {
                     t.focus_active();
                 }
             }
@@ -426,25 +427,37 @@ impl AppState {
         };
 
         let Some(cmd) = raw_cmd else { return };
-        let already_boot = self.current_tab().map(|t| t.is_active_bootstrapped()).unwrap_or(false);
-        let cmd = if already_boot { cmd } else { apply_bootstrap(&cmd) };
-        if cmd.contains("PANEL=") {
-            if let Some(t) = self.current_tab() {
-                t.set_active_bootstrapped(true);
-            }
-        }
-        let Some(final_cmd) = resolve_variables_dialog(&self.win, &cmd) else { return };
+        let boot_cmd = apply_bootstrap(&cmd);
+        let needs_vars = if boot_cmd.contains("PANEL=") { &boot_cmd } else { &cmd };
+        let Some(resolved) = resolve_variables_dialog(&self.win, needs_vars) else { return };
+        let plain_resolved = if boot_cmd.contains("PANEL=") {
+            resolve_variables_dialog(&self.win, &cmd).unwrap_or_else(|| resolved.clone())
+        } else {
+            resolved.clone()
+        };
 
         if self.broadcast_btn.is_active() && !self.tabs.borrow().is_empty() {
             for t in self.tabs.borrow().iter() {
-                t.broadcast_command(&final_cmd);
+                for p in t.panes.borrow().iter() {
+                    if !p.bootstrapped.get() && boot_cmd.contains("PANEL=") {
+                        p.send_command(&resolved);
+                        p.bootstrapped.set(true);
+                    } else {
+                        p.send_command(&plain_resolved);
+                    }
+                }
             }
         } else {
             let tab = match self.current_tab() {
                 Some(t) => t,
                 None => self.add_terminal_tab("local", None),
             };
-            tab.send_command(&final_cmd);
+            if !tab.is_active_bootstrapped() && boot_cmd.contains("PANEL=") {
+                tab.send_command(&resolved);
+                tab.set_active_bootstrapped(true);
+            } else {
+                tab.send_command(&plain_resolved);
+            }
         }
     }
 }
@@ -509,7 +522,11 @@ fn main() {
     win.set_default_size(1180, 720);
     win.set_position(gtk::WindowPosition::Center);
     win.add_events(EventMask::KEY_PRESS_MASK);
-    win.connect_delete_event(|_, _| {
+    win.connect_delete_event(|w, _| {
+        if get_setting("dropdown_mode").as_deref() == Some("true") {
+            w.hide();
+            return glib::Propagation::Stop;
+        }
         gtk::main_quit();
         glib::Propagation::Proceed
     });

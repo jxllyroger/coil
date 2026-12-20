@@ -47,7 +47,7 @@ pub fn db_dir() -> PathBuf {
         .join("coil")
 }
 
-pub fn db_path() -> PathBuf {
+fn db_path() -> PathBuf {
     db_dir().join("coil.db")
 }
 
@@ -440,37 +440,31 @@ fn uses_bootstrap_vars(command: &str, bootstrap_cmd: &str) -> bool {
 }
 
 pub fn apply_bootstrap(command: &str) -> String {
-    let boot_name = get_setting("bootstrap_script").unwrap_or_default();
-    if !boot_name.trim().is_empty() {
-        if let Some(b) = get_oneliners().into_iter().find(|o| o.name == boot_name.trim()) {
-            if command.trim() == b.command.trim() {
-                return command.to_string();
-            }
-        }
+    if get_setting("bootstrap_enabled").as_deref() != Some("true") {
+        return command.to_string();
     }
-if get_setting("bootstrap_enabled").as_deref() != Some("true") {
-return command.to_string();
-}
-let script_name = get_setting("bootstrap_script").unwrap_or_default();
-let script_name = script_name.trim();
-if script_name.is_empty() {
-return command.to_string();
-}
-let Ok(conn) = open_db() else { return command.to_string() };
-let Ok(boot_raw) = conn.query_row(
-"SELECT command FROM oneliners WHERE name=?1",
-params![script_name],
-|r| r.get::<_, String>(0),
-) else {
-return command.to_string();
-};
-let boot_cmd = boot_raw.trim();
-if boot_cmd.is_empty() || command.trim_start().starts_with(boot_cmd) {
-return command.to_string();
-}
-let smart = get_setting("bootstrap_smart").unwrap_or_else(|| "true".to_string()) == "true";
-if smart && !uses_bootstrap_vars(command, boot_cmd) {
-return command.to_string();
-}
-format!("{boot_cmd}\n{command}")
+    let boot_name = get_setting("bootstrap_script").unwrap_or_default();
+    let script_name = boot_name.trim();
+    if script_name.is_empty() {
+        return command.to_string();
+    }
+    let Ok(conn) = open_db() else { return command.to_string() };
+    let Ok(boot_raw) = conn.query_row(
+        "SELECT command FROM oneliners WHERE name=?1",
+        params![script_name],
+
+        |r| r.get::<_, String>(0),
+    ) else {
+        return command.to_string();
+    };
+    let boot_cmd = boot_raw.trim();
+    if boot_cmd.is_empty() || command.trim() == boot_cmd || command.trim_start().starts_with(boot_cmd) {
+        return command.to_string();
+    }
+    let smart = get_setting("bootstrap_smart").unwrap_or_else(|| "true".to_string()) == "true";
+    if smart && !uses_bootstrap_vars(command, boot_cmd) {
+        return command.to_string();
+    }
+    format!("{boot_cmd}
+{command}")
 }
