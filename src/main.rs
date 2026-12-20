@@ -305,12 +305,14 @@ impl App {
 
     fn toggle_visor(&mut self) {
         self.visible = !self.visible;
-        if self.visible && self.dropdown_mode {
-            self.apply_dropdown_mode(true);
-        }
         if let Some(win) = &self.window {
             win.set_visible(self.visible);
-            if self.visible {
+        }
+        if self.visible {
+            if self.dropdown_mode {
+                self.apply_dropdown_mode(true);
+            }
+            if let Some(win) = &self.window {
                 win.focus_window();
                 win.request_redraw();
             }
@@ -670,6 +672,11 @@ impl ApplicationHandler<(usize, bool)> for App {
                     if let Some(w) = &self.window { w.set_visible(false); }
                 } else {
                     event_loop.exit();
+                }
+            }
+            WindowEvent::Focused(true) => {
+                if self.dropdown_mode {
+                    self.apply_dropdown_mode(true);
                 }
             }
             WindowEvent::ModifiersChanged(m) => self.mods = m,
