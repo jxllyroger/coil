@@ -300,6 +300,16 @@ impl Perform for TermState {
                     self.cx = self.saved_cursor.0.min(self.cols - 1);
                     self.cy = self.saved_cursor.1.min(self.rows - 1);
                 }
+                b'M' => {
+                    let top = self.scroll_top.min(self.rows - 1);
+                    let bot = self.scroll_bottom.min(self.rows - 1);
+                    if self.cy == top {
+                        self.grid.remove(bot);
+                        self.grid.insert(top, vec![self.blank(); self.cols]);
+                    } else if self.cy > 0 {
+                        self.cy -= 1;
+                    }
+                }
                 _ => {}
             }
         }
@@ -403,11 +413,25 @@ impl Perform for TermState {
                 row.resize(self.cols, blank);
             }
             'X' => for c in self.cx..(self.cx + (first.max(1) as usize).min(self.cols - self.cx)) { self.grid[self.cy][c] = blank; },
-            'L' => for _ in 0..(first.max(1) as usize).min(self.rows - self.cy) { self.grid.pop(); self.grid.insert(self.cy, vec![blank; self.cols]); },
+            'L' => {
+                let bot = self.scroll_bottom.min(self.rows - 1);
+                if self.cy <= bot {
+                    let n = (first.max(1) as usize).min(bot - self.cy + 1);
+                    for _ in 0..n {
+                        self.grid.remove(bot);
+                        self.grid.insert(self.cy, vec![blank; self.cols]);
+                    }
+                }
+            }
             'M' => {
-                let n = (first.max(1) as usize).min(self.rows - self.cy);
-                self.grid.drain(self.cy..(self.cy + n));
-                self.grid.resize(self.rows, vec![blank; self.cols]);
+                let bot = self.scroll_bottom.min(self.rows - 1);
+                if self.cy <= bot {
+                    let n = (first.max(1) as usize).min(bot - self.cy + 1);
+                    for _ in 0..n {
+                        self.grid.remove(self.cy);
+                        self.grid.insert(bot, vec![blank; self.cols]);
+                    }
+                }
             }
             'S' => for _ in 0..(first.max(1) as usize).min(self.rows) {
                 let top = self.grid.remove(0);
