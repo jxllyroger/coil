@@ -871,6 +871,13 @@ set_clip("primary", &txt);
 }
 }
 WindowEvent::MouseWheel { delta, .. } => {
+                if self.context_menu.is_some() || self.ssh_menu_open || self.right_menu_open {
+                    self.context_menu = None;
+                    self.ssh_menu_open = false;
+                    self.right_menu_open = false;
+                    if let Some(win) = &self.window { win.request_redraw(); }
+                    return;
+                }
 let lines = match delta {
 MouseScrollDelta::LineDelta(_, y) => y as isize * 3,
 MouseScrollDelta::PixelDelta(p) => (p.y / 12.0) as isize,
@@ -887,6 +894,15 @@ st.scroll_offset = (st.scroll_offset as isize + lines).clamp(0, max_sb) as usize
 if let Some(win) = &self.window { win.request_redraw(); }
 }
 WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
+                if event.logical_key == Key::Named(NamedKey::Escape)
+                    && (self.context_menu.is_some() || self.ssh_menu_open || self.right_menu_open)
+                {
+                    self.context_menu = None;
+                    self.ssh_menu_open = false;
+                    self.right_menu_open = false;
+                    if let Some(w) = &self.window { w.request_redraw(); }
+                    return;
+                }
 let ctrl = self.mods.state().control_key();
 let shift = self.mods.state().shift_key();
 let alt = self.mods.state().alt_key();
