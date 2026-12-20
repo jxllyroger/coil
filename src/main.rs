@@ -145,6 +145,8 @@ struct App {
     ssh_menu_open: bool,
     right_menu_open: bool,
     context_menu: Option<(usize, usize)>,
+    renaming_tab: Option<usize>,
+    last_tab_click: Option<(usize, std::time::Instant)>,
     dropdown_mode: bool,
     start_hidden: bool,
     visible: bool,
@@ -1175,12 +1177,18 @@ next_id: 1,
 sidebar_open: get_setting("sidebar_visible").as_deref().unwrap_or("true") == "true",
 sidebar_filter: String::new(),
 sidebar_focus_filter: false,
-expanded_folders: HashSet::new(),
+expanded_folders: {
+            let mut s = HashSet::new();
+            s.insert("★ Pinned".to_string());
+            s
+        },
 sidebar_rows: Vec::new(),
 broadcast: false,
 ssh_menu_open: false,
 right_menu_open: false,
         context_menu: None,
+        renaming_tab: None,
+        last_tab_click: None,
 dropdown_mode: force_dropdown,
 start_hidden,
 visible: !start_hidden,
