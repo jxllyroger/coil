@@ -340,11 +340,13 @@ impl App {
         self.relayout();
     }
 
+    fn bar_y(&self, h: usize) -> usize { if self.dropdown_mode { h.saturating_sub(TOP_BAR_H) } else { 0 } }
+    fn content_y(&self) -> usize { if self.dropdown_mode { 0 } else { TOP_BAR_H } }
     fn relayout(&mut self) {
         let Some(win) = &self.window else { return };
         let sz = win.inner_size();
         let x0 = if self.sidebar_open { SIDEBAR_W } else { 0 };
-        let r = Rect { x: x0, y: TOP_BAR_H, w: (sz.width as usize).saturating_sub(x0), h: (sz.height as usize).saturating_sub(TOP_BAR_H) };
+        let r = Rect { x: x0, y: self.content_y(), w: (sz.width as usize).saturating_sub(x0), h: (sz.height as usize).saturating_sub(TOP_BAR_H) };
         if let Some(tab) = self.tabs.get_mut(self.active_tab) {
             tab.root.layout(r, 8, self.cell_w, self.cell_h);
         }
@@ -418,153 +420,29 @@ impl App {
         let Ok(mut buf) = surf.buffer_mut() else { return };
         buf.fill(0x18181b);
 
-        // Top Bar: [★] [SSH ▾] [Tabs...] [+]        [☰]
-        fill_rect(&mut buf, w, h, 0, 0, w, TOP_BAR_H, 0x18181b);
-        fill_rect(&mut buf, w, h, 0, TOP_BAR_H - 1, w, 1, 0x3f3f46);
+        let by = if self.dropdown_mode { h.saturating_sub(TOP_BAR_H) } else { 0 };
+        let cy = if self.dropdown_mode { 0 } else { TOP_BAR_H };
+        let ch_avail = h.saturating_sub(TOP_BAR_H);
 
-        // Left button 1: ★ Playbook Sidebar Toggle
-        fill_rect(&mut buf, w, h, 4, 3, 28, 24, if self.sidebar_open { 0x2563eb } else { 0x27272a });
-        draw_text(&mut buf, w, h, &self.fonts, &mut self.glyph_cache, 12, 20, 30, 14.0, 0xffffff, "★");
+        fill_rect(&mut buf, w, h, 0, by, w, TOP_BAR_H, 0x18181b);
+        fill_rect(&mut buf, w, h, 0, if self.dropdown_mode { by } else { by + TOP_BAR_H - 1 }, w, 1, 0x3f3f46);
 
-        // Left button 2: SSH Hosts Dropdown Button (right beside ★)
-        fill_rect(&mut buf, w, h, 36, 3, 56, 24, if self.ssh_menu_open { 0x2563eb } else { 0x27272a });
-        draw_text(&mut buf, w, h, &self.fonts, &mut self.glyph_cache, 43, 20, 90, 12.5, 0xffffff, "SSH ▾");
+        fill_rect(&mut buf, w, h, 4, by + 3, 28, 24, if self.sidebar_open { 0x2563eb } else { 0x27272a });
+        draw_text(&mut buf, w, h, &self.fonts, &mut self.glyph_cache, 12, by + 20, 30, 14.0, 0xffffff, "★");
 
-        // Right button: ☰ Menu (SSH Config & Settings)
-        let menu_btn_x = w.saturating_sub(34);
-        fill_rect(&mut buf, w, h, menu_btn_x, 3, 30, 24, if self.right_menu_open { 0x2563eb } else { 0x27272a });
-        draw_text(&mut buf, w, h, &self.fonts, &mut self.glyph_cache, menu_btn_x + 9, 20, w, 14.0, 0xffffff, "☰");
-
-        // Tabs
-        let mut tx = 98usize;
-        let max_tab_area = menu_btn_x.saturating_sub(34);
-        let tab_w = if self.tabs.is_empty() { 120 } else { (max_tab_area.saturating_sub(tx) / self.tabs.len()).clamp(80, 180) };
-        for (i, tab) in self.tabs.iter().enumerate() {
-            if tx + 40 >= max_tab_area { break; }
-            let x1 = (tx + tab_w).min(max_tab_area);
-            let act = i == self.active_tab;
-            fill_rect(&mut buf, w, h, tx, 3, x1 - tx, 26, if act { self.theme.bg } else { 0x1e2028 });
-            stroke_rect(&mut buf, w, h, tx, 3, x1 - tx, 26, 0x3f3f46);
-            if act { fill_rect(&mut buf, w, h, tx, 3, x1 - tx, 2, 0x60a5fa); }
-            draw_text(&mut buf, w, h, &self.fonts, &mut self.glyph_cache, tx + 8, 20, x1.saturating_sub(20), 12.5, if act { 0xffffff } else { 0xa1a1aa }, &tab.title);
-            draw_text(&mut buf, w, h, &self.fonts, &mut self.glyph_cache, x1.saturating_sub(15), 19, x1, 12.0, 0x9ca3af, "x");
-            tx = x1 + 3;
-        }
-        // '+' New Tab button
-        fill_rect(&mut buf, w, h, tx, 4, 24, 22, 0x27272a);
-        draw_text(&mut buf, w, h, &self.fonts, &mut self.glyph_cache, tx + 7, 20, tx + 22, 14.0, 0xffffff, "+");
-
-        // Left Playbook Sidebar
-        if self.sidebar_open {
-            fill_rect(&mut buf, w, h, 0, TOP_BAR_H, SIDEBAR_W, h.saturating_sub(TOP_BAR_H), 0x18181b);
-            fill_rect(&mut buf, w, h, SIDEBAR_W - 1, TOP_BAR_H, 1, h.saturating_sub(TOP_BAR_H), 0x3f3f46);
-
-            // Filter box
-            let fy = TOP_BAR_H + 8;
-            fill_rect(&mut buf, w, h, 8, fy, SIDEBAR_W - 16, 26, 0x27272a);
-            stroke_rect(&mut buf, w, h, 8, fy, SIDEBAR_W - 16, 26, if self.sidebar_focus_filter { 0x60a5fa } else { 0x3f3f46 });
-            let flbl = if self.sidebar_filter.is_empty() && !self.sidebar_focus_filter {
-                "Filter playbooks...".into()
-            } else if self.sidebar_focus_filter {
-                format!("{}|", self.sidebar_filter)
-            } else {
-                self.sidebar_filter.clone()
-            };
-            draw_text(&mut buf, w, h, &self.fonts, &mut self.glyph_cache, 14, fy + 18, SIDEBAR_W - 14, 12.5, if self.sidebar_filter.is_empty() { 0x9ca3af } else { 0xffffff }, &flbl);
-
-            // Playbook rows
-            let list_y = fy + 34;
-            let bot_bar_y = h.saturating_sub(36);
-            for (i, row) in self.sidebar_rows.iter().enumerate() {
-                let ry = list_y + i * 24;
-                if ry + 22 > bot_bar_y { break; }
-                if hit(self.cursor_px.0, self.cursor_px.1, 4, ry, SIDEBAR_W - 8, 22) {
-                    fill_rect(&mut buf, w, h, 4, ry, SIDEBAR_W - 8, 22, 0x27272a);
-                }
-                let col = if row.kind == "folder" { 0x60a5fa } else { 0xe5e7eb };
-                draw_text(&mut buf, w, h, &self.fonts, &mut self.glyph_cache, 10, ry + 16, SIDEBAR_W - 10, 12.5, col, &row.label);
-            }
-
-            // Bottom sidebar controls: Broadcast | One-Liners | Recipes
-            fill_rect(&mut buf, w, h, 8, bot_bar_y, 92, 26, if self.broadcast { 0xdc2626 } else { 0x27272a });
-            draw_text(&mut buf, w, h, &self.fonts, &mut self.glyph_cache, 14, bot_bar_y + 18, 98, 11.5, 0xffffff, if self.broadcast { "Bcast: ON" } else { "Bcast: OFF" });
-
-            fill_rect(&mut buf, w, h, 104, bot_bar_y, 82, 26, 0x27272a);
-            draw_text(&mut buf, w, h, &self.fonts, &mut self.glyph_cache, 110, bot_bar_y + 18, 184, 11.5, 0xffffff, "One-Liners");
-
-            fill_rect(&mut buf, w, h, 190, bot_bar_y, 72, 26, 0x27272a);
-            draw_text(&mut buf, w, h, &self.fonts, &mut self.glyph_cache, 198, bot_bar_y + 18, 260, 11.5, 0xffffff, "Recipes");
-        }
-
-        // Terminal Panes
-        if let Some(tab) = self.tabs.get(self.active_tab) {
-            let mut panes = Vec::new();
-            tab.root.collect_panes(&mut panes);
-            let multi = panes.len() > 1;
-            for p in panes {
-                let r = p.rect;
-                let act = p.id == tab.active_id;
-                fill_rect(&mut buf, w, h, r.x, r.y, r.w, r.h, self.theme.bg);
-                if multi {
-                    stroke_rect(&mut buf, w, h, r.x, r.y, r.w, r.h, if act { 0x60a5fa } else { 0x3f3f46 });
-                }
-                let st = p.state.lock().unwrap();
-                for row in 0..st.rows {
-                    let Some(line) = st.visible_line(row) else { continue };
-                    let abs_r = st.visible_to_abs(row);
-                    for col in 0..st.cols.min(line.len()) {
-                        let cell = line[col];
-                        let sel = if let (Some(a), Some(b)) = (p.sel_start, p.sel_end) {
-                            if a != b {
-                                let (s, e) = if (a.1, a.0) <= (b.1, b.0) { (a, b) } else { (b, a) };
-                                (abs_r, col) >= (s.1, s.0) && (abs_r, col) <= (e.1, e.0)
-                            } else { false }
-                        } else { false };
-                        let is_cur = act && st.cursor_visible && st.scroll_offset == 0 && row == st.cy && col == st.cx;
-                        let bg = if sel { 0x52525b } else if is_cur { self.theme.cursor } else { cell.bg };
-                        let mut base_fg = cell.fg;
-                        if (cell.attrs & 1) != 0 {
-                            if let Some(idx) = self.theme.palette[..8].iter().position(|&c| c == base_fg) {
-                                base_fg = self.theme.palette[idx + 8];
-                            }
-                        }
-                        if (cell.attrs & 2) != 0 {
-                            base_fg = blend(bg, base_fg, 140);
-                        }
-                        let fg = if sel { 0xffffff } else if is_cur { self.theme.bg } else { base_fg };
-                        let px0 = r.x + 8 + col * self.cell_w;
-                        let py0 = r.y + 8 + row * self.cell_h;
-                        if bg != self.theme.bg {
-                            fill_rect(&mut buf, w, h, px0, py0, self.cell_w, self.cell_h, bg);
-                        }
-                        if cell.ch != ' ' && cell.ch != '\0' {
-                            let s = cell.ch.to_string();
-                            draw_text(&mut buf, w, h, &self.fonts, &mut self.glyph_cache, px0, py0 + self.cell_h - 4, r.x + r.w, self.font_size, fg, &s);
-                        }
-                        if (cell.attrs & 4) != 0 {
-                            fill_rect(&mut buf, w, h, px0, py0 + self.cell_h.saturating_sub(2), self.cell_w, 1, fg);
-                        }
-                        if (cell.attrs & 8) != 0 {
-                            fill_rect(&mut buf, w, h, px0, py0 + self.cell_h / 2, self.cell_w, 1, fg);
-                        }
-                    }
-                }
-            }
-        }
-
-        // Instant SSH Hosts Dropdown (opens right under the SSH button beside ★)
         if self.ssh_menu_open {
             let hosts: Vec<_> = parse_ssh_config().into_iter().filter(|h| !h.host.contains('*') && !h.host.contains('?')).collect();
             let mw = 240usize;
-            let mh = (hosts.len().max(1) * 26 + 8).min(h.saturating_sub(TOP_BAR_H + 16));
-            fill_rect(&mut buf, w, h, 36, TOP_BAR_H, mw, mh, 0x18181b);
-            stroke_rect(&mut buf, w, h, 36, TOP_BAR_H, mw, mh, 0x60a5fa);
+            let mh = (hosts.len().max(1) * 26 + 8).min(ch_avail.saturating_sub(16));
+            let my = if self.dropdown_mode { by.saturating_sub(mh) } else { TOP_BAR_H };
+            fill_rect(&mut buf, w, h, 36, my, mw, mh, 0x18181b);
+            stroke_rect(&mut buf, w, h, 36, my, mw, mh, 0x60a5fa);
             if hosts.is_empty() {
-                draw_text(&mut buf, w, h, &self.fonts, &mut self.glyph_cache, 44, TOP_BAR_H + 18, 36 + mw - 8, 12.5, 0x9ca3af, "No hosts in ~/.ssh/config");
+                draw_text(&mut buf, w, h, &self.fonts, &mut self.glyph_cache, 44, my + 18, 36 + mw - 8, 12.5, 0x9ca3af, "No hosts in ~/.ssh/config");
             } else {
                 for (i, host) in hosts.iter().enumerate() {
-                    let ry = TOP_BAR_H + 4 + i * 26;
-                    if ry + 24 > TOP_BAR_H + mh { break; }
+                    let ry = my + 4 + i * 26;
+                    if ry + 24 > my + mh { break; }
                     if hit(self.cursor_px.0, self.cursor_px.1, 38, ry, mw - 4, 24) {
                         fill_rect(&mut buf, w, h, 38, ry, mw - 4, 24, 0x3f3f46);
                     }
@@ -572,22 +450,20 @@ impl App {
                 }
             }
         }
-
-        // Right ☰ Menu Dropdown (SSH Config & Settings)
         if self.right_menu_open {
             let mw = 160usize;
             let mx = w.saturating_sub(mw + 4);
-            fill_rect(&mut buf, w, h, mx, TOP_BAR_H, mw, 58, 0x18181b);
-            stroke_rect(&mut buf, w, h, mx, TOP_BAR_H, mw, 58, 0x60a5fa);
+            let my = if self.dropdown_mode { by.saturating_sub(58) } else { TOP_BAR_H };
+            fill_rect(&mut buf, w, h, mx, my, mw, 58, 0x18181b);
+            stroke_rect(&mut buf, w, h, mx, my, mw, 58, 0x60a5fa);
             for (idx, lbl) in ["SSH Config", "Settings"].iter().enumerate() {
-                let ry = TOP_BAR_H + 3 + idx * 26;
+                let ry = my + 3 + idx * 26;
                 if hit(self.cursor_px.0, self.cursor_px.1, mx + 2, ry, mw - 4, 24) {
                     fill_rect(&mut buf, w, h, mx + 2, ry, mw - 4, 24, 0x3f3f46);
                 }
                 draw_text(&mut buf, w, h, &self.fonts, &mut self.glyph_cache, mx + 12, ry + 17, mx + mw - 8, 13.0, 0xffffff, lbl);
             }
         }
-
         render_overlay(&mut buf, w, h, &self.fonts, &mut self.glyph_cache, &self.views);
         let _ = buf.present();
     }
@@ -692,27 +568,30 @@ impl ApplicationHandler<(usize, bool)> for App {
                     return;
                 }
 
-                // Right ☰ menu click
+                let by = self.bar_y(h);
+                let cy = self.content_y();
+                let ch_avail = h.saturating_sub(TOP_BAR_H);
                 if self.right_menu_open {
                     self.right_menu_open = false;
                     let mx = w.saturating_sub(164);
-                    if hit(px, py, mx, TOP_BAR_H, 160, 29) {
+                    let my = if self.dropdown_mode { by.saturating_sub(58) } else { TOP_BAR_H };
+                    if hit(px, py, mx, my, 160, 29) {
                         self.views.screen = Screen::SshConfig;
                         self.views.selected_idx = 0;
                         self.views.form = None;
-                    } else if hit(px, py, mx, TOP_BAR_H + 29, 160, 29) {
+                    } else if hit(px, py, mx, my + 29, 160, 29) {
                         self.views.open_settings();
                     }
                     if let Some(win) = &self.window { win.request_redraw(); }
                     return;
                 }
-
-                // Instant SSH Hosts dropdown click
                 if self.ssh_menu_open {
                     self.ssh_menu_open = false;
                     let hosts: Vec<_> = parse_ssh_config().into_iter().filter(|h| !h.host.contains('*') && !h.host.contains('?')).collect();
-                    if px >= 36 && px < 276 && py >= TOP_BAR_H + 4 {
-                        let idx = (py - (TOP_BAR_H + 4)) / 26;
+                    let mh = (hosts.len().max(1) * 26 + 8).min(ch_avail.saturating_sub(16));
+                    let my = if self.dropdown_mode { by.saturating_sub(mh) } else { TOP_BAR_H };
+                    if px >= 36 && px < 276 && py >= my + 4 && py < my + mh {
+                        let idx = (py - (my + 4)) / 26;
                         if let Some(host) = hosts.get(idx) {
                             self.views.screen = Screen::Terminal;
                             self.add_tab(&host.host, Some(&format!("ssh {}", host.host)));
@@ -721,17 +600,15 @@ impl ApplicationHandler<(usize, bool)> for App {
                     if let Some(win) = &self.window { win.request_redraw(); }
                     return;
                 }
-
-                // Top bar buttons
-                if py < TOP_BAR_H {
+                if py >= by && py < by + TOP_BAR_H {
                     self.sidebar_focus_filter = false;
-                    if hit(px, py, 4, 3, 28, 24) {
+                    if hit(px, py, 4, by + 3, 28, 24) {
                         self.sidebar_open = !self.sidebar_open;
                         save_setting("sidebar_visible", if self.sidebar_open { "true" } else { "false" });
                         self.relayout();
-                    } else if hit(px, py, 36, 3, 56, 24) {
+                    } else if hit(px, py, 36, by + 3, 56, 24) {
                         self.ssh_menu_open = true;
-                    } else if hit(px, py, w.saturating_sub(34), 3, 30, 24) {
+                    } else if hit(px, py, w.saturating_sub(34), by + 3, 30, 24) {
                         self.right_menu_open = true;
                     } else {
                         let menu_btn_x = w.saturating_sub(34);
@@ -750,7 +627,7 @@ impl ApplicationHandler<(usize, bool)> for App {
                             }
                             tx = x1 + 3;
                         }
-                        if !clicked_tab && hit(px, py, tx, 4, 24, 22) {
+                        if !clicked_tab && hit(px, py, tx, by + 4, 24, 22) {
                             self.views.screen = Screen::Terminal;
                             self.add_tab("local", None);
                         }
@@ -758,7 +635,6 @@ impl ApplicationHandler<(usize, bool)> for App {
                     if let Some(win) = &self.window { win.request_redraw(); }
                     return;
                 }
-
                 // Overlay screens (OneLiners, Recipes, SshConfig, Settings)
                 match handle_overlay_click(&mut self.views, px, py) {
                     OverlayAction::Redraw => { if let Some(win) = &self.window { win.request_redraw(); } return; }
@@ -768,8 +644,8 @@ impl ApplicationHandler<(usize, bool)> for App {
 
                 // Left Playbook Sidebar clicks
                 if self.sidebar_open && px < SIDEBAR_W {
-                    let fy = TOP_BAR_H + 8;
-                    let bot_bar_y = h.saturating_sub(36);
+                    let fy = cy + 8;
+                    let bot_bar_y = cy + ch_avail.saturating_sub(36);
                     self.sidebar_focus_filter = hit(px, py, 8, fy, SIDEBAR_W - 16, 26);
                     if hit(px, py, 8, bot_bar_y, 92, 26) {
                         self.broadcast = !self.broadcast;
