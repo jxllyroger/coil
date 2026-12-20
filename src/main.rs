@@ -1219,7 +1219,7 @@ cell_h,
 tabs: Vec::new(),
 active_tab: 0,
 next_id: 1,
-sidebar_open: get_setting("sidebar_visible").as_deref().unwrap_or("false") == "true",
+sidebar_open: false,
 sidebar_filter: String::new(),
 sidebar_focus_filter: false,
 expanded_folders: {
