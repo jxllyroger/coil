@@ -698,6 +698,61 @@ impl ApplicationHandler<(usize, bool)> for App {
                 let w = self.window.as_ref().map(|w| w.inner_size().width as usize).unwrap_or(1180);
                 let h = self.window.as_ref().map(|w| w.inner_size().height as usize).unwrap_or(720);
 
+                if let Some((cx, cy)) = self.context_menu.take() {
+                    let mw = 215usize;
+                    let mh = 5 * 26 + 6;
+                    let mx = cx.min(w.saturating_sub(mw + 2));
+                    let my = cy.min(h.saturating_sub(mh + 2));
+                    if hit(px, py, mx, my, mw, mh) {
+                        let idx = (py.saturating_sub(my + 3)) / 26;
+                        match idx {
+                            0 => {
+                                if let Some(tab) = self.tabs.get(self.active_tab) {
+                                    let mut ps = Vec::new();
+                                    tab.root.collect_panes(&mut ps);
+                                    if let Some(p) = ps.into_iter().find(|p| p.id == tab.active_id) {
+                                        if let (Some(a), Some(b)) = (p.sel_start, p.sel_end) {
+                                            if a != b { set_clip("clipboard", &p.state.lock().unwrap().extract_selection(a, b)); }
+                                        }
+                                    }
+                                }
+                            }
+                            1 => {
+                                if let Some(data) = get_clip("clipboard") {
+                                    if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+                                        if let Some(p) = tab.root.find_mut(tab.active_id) { p.write_bytes(&data); }
+                                    }
+                                }
+                            }
+                            2 | 3 => {
+                                let vert = idx == 2;
+                                let nid = self.next_id;
+                                self.next_id += 1;
+                                let (sb, th, prx) = (self.scrollback_cap, self.theme, self.proxy.clone());
+                                if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+                                    if tab.root.split_pane(tab.active_id, vert, nid, sb, th, &prx) {
+                                        tab.active_id = nid;
+                                    }
+                                }
+                                self.relayout();
+                            }
+                            4 => {
+                                if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+                                    let old = std::mem::replace(&mut tab.root, Node::Empty);
+                                    let (nr, _) = close_pane(old, tab.active_id);
+                                    match nr {
+                                        Some(r) => { tab.active_id = r.first_id(); tab.root = r; self.relayout(); }
+                                        None => self.close_tab(self.active_tab),
+                                    }
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    if let Some(win) = &self.window { win.request_redraw(); }
+                    return;
+                }
+
                 if button == MouseButton::Middle {
                     if let Some(data) = get_clip("primary") {
                         if let Some(tab) = self.tabs.get_mut(self.active_tab) {
