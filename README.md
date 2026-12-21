@@ -8,7 +8,8 @@ Fast, portable, zero-dependency Linux native terminal and sysadmin playbook work
 - **Split Panes & Broadcast Execution:** Split panes vertically (`Ctrl+Shift+E`) or horizontally (`Ctrl+Shift+O`), close panes (`Ctrl+Shift+W`), and broadcast playbooks across all open tabs and panes (`Bcast: OFF/ON`).
 - **Inline Workbench Views & `{{VAR}}` Prompts:** Manage one-liners, multi-step recipes, `~/.ssh/config` hosts, and settings inline (`Esc` to return to terminal) with automatic `{{VAR}}` input modals and per-pane smart control panel bootstrap detection (`$PANEL`, `$DOMLOG_GLOB`, `$FPM_POOL_GLOB`).
 - **Guake-Style Drop-Down Visor Mode:** Built-in X11 global hotkey support (`F12` by default) and Unix-socket toggling (`coil --toggle`) for X11 and Wayland desktops.
-- **Smart Selection, Scrollbar & URL Actions:** Bracketed paste support, soft-wrap-aware text selection (double-click word, triple-click full logical line, drag-to-scroll with visual scrollbar), and hover-underlined URLs with right-click **Open Link** / **Copy Link**.
+- **Smart Selection, Scrollbar & URL Actions:** Bracketed paste support, soft-wrap-aware text selection (double-click word, triple-click full logical line, drag-to-scroll with visual scrollbar), and hover-underlined URLs (`Ctrl+Click` to open, `Ctrl+Right-Click` to copy, or right-click **Open Link** / **Copy Link**).
+- **Tab Management & Bell Alerts:** Double-click any tab to rename (with auto-highlight), drag tabs horizontally to reorder, and receive visual bell border flashes and background tab `🔔` indicators.
 
 ## Installation
 ```bash
