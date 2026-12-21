@@ -752,9 +752,15 @@ impl ApplicationHandler<(usize, bool)> for App {
                 }
             }
             WindowEvent::ModifiersChanged(m) => { self.mods = m; if let Some(w) = &self.window { w.request_redraw(); } }
-            WindowEvent::Resized(_) => {
+            WindowEvent::Resized(sz) => {
                 if self.tabs.is_empty() {
-                    self.add_tab("local", None);
+                    let target_w = self.window.as_ref()
+                        .and_then(|w| w.current_monitor().or_else(|| w.primary_monitor()))
+                        .map(|m| m.size().width)
+                        .unwrap_or(sz.width);
+                    if !self.dropdown_mode || sz.width >= target_w.saturating_sub(20) {
+                        self.add_tab("local", None);
+                    }
                 } else {
                     self.relayout();
                 }
