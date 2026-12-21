@@ -727,7 +727,7 @@ impl ApplicationHandler<(usize, bool)> for App {
                     self.apply_dropdown_mode(true);
                 }
             }
-            WindowEvent::ModifiersChanged(m) => self.mods = m,
+            WindowEvent::ModifiersChanged(m) => { self.mods = m; if let Some(w) = &self.window { w.request_redraw(); } }
             WindowEvent::Resized(_) => {
                 self.relayout();
                 if let Some(w) = &self.window { w.request_redraw(); }
@@ -1234,6 +1234,10 @@ _ => {}
 }
 fn main() {
 let args: Vec<String> = env::args().collect();
+if args.iter().any(|a| a == "--version" || a == "-v" || a == "-V") {
+    println!("Coil v{}", VERSION.trim());
+    return;
+}
 if args.iter().any(|a| a == "--toggle") && send_ipc("TOGGLE") {
 return;
 }
