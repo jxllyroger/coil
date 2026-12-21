@@ -629,10 +629,10 @@ impl App {
         if self.right_menu_open {
             let mw = 160usize;
             let mx = w.saturating_sub(mw + 4);
-            let my = if self.dropdown_mode { by.saturating_sub(58) } else { TOP_BAR_H };
-            fill_rect(&mut buf, w, h, mx, my, mw, 58, 0x18181b);
-            stroke_rect(&mut buf, w, h, mx, my, mw, 58, 0x60a5fa);
-            for (idx, lbl) in ["SSH Config", "Settings"].iter().enumerate() {
+            let my = if self.dropdown_mode { by.saturating_sub(84) } else { TOP_BAR_H };
+            fill_rect(&mut buf, w, h, mx, my, mw, 84, 0x18181b);
+            stroke_rect(&mut buf, w, h, mx, my, mw, 84, 0x60a5fa);
+            for (idx, lbl) in ["SSH Config", "Settings", "About"].iter().enumerate() {
                 let ry = my + 3 + idx * 26;
                 if hit(self.cursor_px.0, self.cursor_px.1, mx + 2, ry, mw - 4, 24) {
                     fill_rect(&mut buf, w, h, mx + 2, ry, mw - 4, 24, 0x3f3f46);
@@ -886,13 +886,17 @@ impl ApplicationHandler<(usize, bool)> for App {
                 if self.right_menu_open {
                     self.right_menu_open = false;
                     let mx = w.saturating_sub(164);
-                    let my = if self.dropdown_mode { by.saturating_sub(58) } else { TOP_BAR_H };
-                    if hit(px, py, mx, my, 160, 29) {
+                    let my = if self.dropdown_mode { by.saturating_sub(84) } else { TOP_BAR_H };
+                    if hit(px, py, mx, my, 160, 28) {
                         self.views.screen = Screen::SshConfig;
                         self.views.selected_idx = 0;
                         self.views.form = None;
-                    } else if hit(px, py, mx, my + 29, 160, 29) {
+                    } else if hit(px, py, mx, my + 28, 160, 28) {
                         self.views.open_settings();
+                    } else if hit(px, py, mx, my + 56, 160, 28) {
+                        self.views.screen = Screen::About;
+                        self.views.form = None;
+                        self.views.status_msg = None;
                     }
                     if let Some(win) = &self.window { win.request_redraw(); }
                     return;

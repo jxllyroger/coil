@@ -16,6 +16,7 @@ pub enum Screen {
     Recipes,
     SshConfig,
     Settings,
+    About,
 }
 
 pub struct VarPrompt {
@@ -159,6 +160,7 @@ pub fn render_overlay(
         Screen::Recipes => "Manage Recipes   [A] Add  [E] Edit  [D] Delete",
         Screen::SshConfig => "SSH Config (~/.ssh/config)   [A] Add  [E] Edit  [D] Delete",
         Screen::Settings => "Settings   [Up/Down] Select  [Type/Space] Edit  [Enter] Save & Apply",
+        Screen::About => "About Coil",
         Screen::Terminal => "",
     };
     draw_text(buf, w, h, fonts, cache, 176, top + 19, w.saturating_sub(16), 14.5, 0x60a5fa, title);
@@ -238,6 +240,26 @@ pub fn render_overlay(
                 let val = vs.settings_vals.get(i).cloned().unwrap_or_default();
                 let disp = if act { format!("{val}|") } else { val };
                 draw_text(buf, w, h, fonts, cache, 338, ry + 20, w.saturating_sub(24), 13.5, 0xffffff, &disp);
+            }
+        }
+        Screen::About => {
+            let lines = [
+                format!("Coil v{} — Portable Pure-Rust Sysadmin Terminal & Playbook Workbench", env!("CARGO_PKG_VERSION")),
+                "Stack: winit + softbuffer + portable-pty + vte + fontdue + x11rb".into(),
+                format!("Config & Library: {}", crate::db::db_dir().display()),
+                "".into(),
+                "Quick Shortcuts:".into(),
+                "  Ctrl+B            Toggle Playbook Sidebar".into(),
+                "  Ctrl+Shift+T / W  New Tab / Close Split or Tab".into(),
+                "  Ctrl+Shift+E / O  Split Right / Split Down".into(),
+                "  Ctrl+Shift+C / V  Copy / Paste (with Bracketed Paste)".into(),
+                "  Double-Click Tab  Rename Tab   |   Drag Tab: Reorder".into(),
+                "  Ctrl+Click URL    Open Link    |   Ctrl+Right-Click: Copy Link".into(),
+            ];
+            for (i, line) in lines.iter().enumerate() {
+                let ry = list_y + i * 26;
+                let col = if i == 0 { 0xffffff } else if line.starts_with("Quick") { 0x60a5fa } else { 0xd1d5db };
+                draw_text(buf, w, h, fonts, cache, 24, ry + 18, w.saturating_sub(24), 13.5, col, line);
             }
         }
         Screen::Terminal => {}
