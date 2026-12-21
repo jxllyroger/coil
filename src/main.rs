@@ -480,7 +480,7 @@ impl App {
             for tp in tpanes {
                 if tp.state.lock().unwrap().bell_until.map(|t| now < t).unwrap_or(false) { has_bell = true; }
             }
-            let base_title = if tab.pinned { format!("★ {}", tab.title) } else { tab.title.clone() };
+            let base_title = tab.title.clone();
             let tab_lbl = if self.renaming_tab == Some(i) { format!("{}|", tab.title) } else if has_bell && !act { format!("! {}", base_title) } else { base_title };
             let right_pad = if tab.pinned { 8 } else { 20 };
             draw_text(&mut buf, w, h, &self.fonts, &mut self.glyph_cache, tx + 8, by + 20, x1.saturating_sub(right_pad), 12.5, if act { 0xffffff } else { 0xa1a1aa }, &tab_lbl);
