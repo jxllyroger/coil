@@ -160,6 +160,7 @@ struct App {
     context_menu: Option<(usize, usize)>,
     context_url: Option<String>,
     renaming_tab: Option<usize>,
+    renaming_selected: bool,
     dragging_tab: Option<usize>,
     last_tab_click: Option<(usize, std::time::Instant)>,
     dropdown_mode: bool,
@@ -467,6 +468,10 @@ impl App {
             fill_rect(&mut buf, w, h, tx, by + 3, x1 - tx, 26, if act { self.theme.bg } else { 0x1e2028 });
             stroke_rect(&mut buf, w, h, tx, by + 3, x1 - tx, 26, 0x3f3f46);
             if act { fill_rect(&mut buf, w, h, tx, if self.dropdown_mode { by + 27 } else { by + 3 }, x1 - tx, 2, 0x60a5fa); }
+            if self.renaming_tab == Some(i) && self.renaming_selected && !tab.title.is_empty() {
+                let sel_w = (tab.title.chars().count() * 8).min(x1.saturating_sub(tx + 24));
+                fill_rect(&mut buf, w, h, tx + 7, by + 6, sel_w + 2, 18, 0x2563eb);
+            }
             let tab_lbl = if self.renaming_tab == Some(i) { format!("{}|", tab.title) } else { tab.title.clone() };
             draw_text(&mut buf, w, h, &self.fonts, &mut self.glyph_cache, tx + 8, by + 20, x1.saturating_sub(20), 12.5, if act { 0xffffff } else { 0xa1a1aa }, &tab_lbl);
             draw_text(&mut buf, w, h, &self.fonts, &mut self.glyph_cache, x1.saturating_sub(15), by + 19, x1, 12.0, 0x9ca3af, "x");
@@ -918,8 +923,10 @@ impl ApplicationHandler<(usize, bool)> for App {
                                     self.views.screen = Screen::Terminal;
                                     if is_dbl {
                                         self.renaming_tab = Some(i);
+                                        self.renaming_selected = true;
                                     } else if self.renaming_tab != Some(i) {
                                         self.renaming_tab = None;
+                                        self.renaming_selected = false;
                                     }
                                     self.relayout();
                                 }
@@ -1102,16 +1109,23 @@ tab.title = "local".into();
 tab.custom_title = None;
 }
 self.renaming_tab = None;
+self.renaming_selected = false;
+}
+Key::Named(NamedKey::ArrowLeft | NamedKey::ArrowRight) => {
+self.renaming_selected = false;
 }
 Key::Named(NamedKey::Backspace) => {
-if ctrl { tab.title.clear(); } else { tab.title.pop(); }
+if ctrl || self.renaming_selected { tab.title.clear(); } else { tab.title.pop(); }
+self.renaming_selected = false;
 tab.custom_title = if tab.title.is_empty() { None } else { Some(tab.title.clone()) };
 }
 Key::Named(NamedKey::Space) => {
+if self.renaming_selected { tab.title.clear(); self.renaming_selected = false; }
 tab.title.push(' ');
 tab.custom_title = Some(tab.title.clone());
 }
 Key::Character(s) if !ctrl => {
+if self.renaming_selected { tab.title.clear(); self.renaming_selected = false; }
 tab.title.push_str(s.as_str());
 tab.custom_title = Some(tab.title.clone());
 }
@@ -1346,6 +1360,7 @@ right_menu_open: false,
         context_menu: None,
         context_url: None,
         renaming_tab: None,
+        renaming_selected: false,
         dragging_tab: None,
         last_tab_click: None,
 dropdown_mode: force_dropdown,
