@@ -135,6 +135,7 @@ struct Tab {
     active_id: usize,
     title: String,
     custom_title: Option<String>,
+    pinned: bool,
 }
 
 struct App {
@@ -345,13 +346,13 @@ impl App {
         let id = self.next_id;
         self.next_id += 1;
         let pane = Pane::spawn(id, cols, rows, self.scrollback_cap, self.theme, cmd, self.proxy.clone());
-        self.tabs.push(Tab { root: Node::Leaf(pane), active_id: id, title: title.into(), custom_title: None });
+        self.tabs.push(Tab { root: Node::Leaf(pane), active_id: id, title: title.into(), custom_title: None, pinned: false });
         self.active_tab = self.tabs.len() - 1;
         self.relayout();
     }
 
     fn close_tab(&mut self, idx: usize) {
-        if idx >= self.tabs.len() { return; }
+        if idx >= self.tabs.len() || self.tabs[idx].pinned { return; }
         self.tabs.remove(idx);
         if self.tabs.is_empty() {
             self.add_tab("local", None);
@@ -479,9 +480,13 @@ impl App {
             for tp in tpanes {
                 if tp.state.lock().unwrap().bell_until.map(|t| now < t).unwrap_or(false) { has_bell = true; }
             }
-            let tab_lbl = if self.renaming_tab == Some(i) { format!("{}|", tab.title) } else if has_bell && !act { format!("🔔 {}", tab.title) } else { tab.title.clone() };
-            draw_text(&mut buf, w, h, &self.fonts, &mut self.glyph_cache, tx + 8, by + 20, x1.saturating_sub(20), 12.5, if act { 0xffffff } else { 0xa1a1aa }, &tab_lbl);
-            draw_text(&mut buf, w, h, &self.fonts, &mut self.glyph_cache, x1.saturating_sub(15), by + 19, x1, 12.0, 0x9ca3af, "x");
+            let base_title = if tab.pinned { format!("📌 {}", tab.title) } else { tab.title.clone() };
+            let tab_lbl = if self.renaming_tab == Some(i) { format!("{}|", tab.title) } else if has_bell && !act { format!("🔔 {}", base_title) } else { base_title };
+            let right_pad = if tab.pinned { 8 } else { 20 };
+            draw_text(&mut buf, w, h, &self.fonts, &mut self.glyph_cache, tx + 8, by + 20, x1.saturating_sub(right_pad), 12.5, if act { 0xffffff } else { 0xa1a1aa }, &tab_lbl);
+            if !tab.pinned {
+                draw_text(&mut buf, w, h, &self.fonts, &mut self.glyph_cache, x1.saturating_sub(15), by + 19, x1, 12.0, 0x9ca3af, "x");
+            }
             tx = x1 + 3;
         }
         fill_rect(&mut buf, w, h, tx, by + 4, 24, 22, 0x27272a);
@@ -721,7 +726,7 @@ impl ApplicationHandler<(usize, bool)> for App {
                         self.tabs[ti].root = nr;
                         self.relayout();
                     }
-                    None => self.close_tab(ti),
+                    None => { if ti < self.tabs.len() { self.tabs[ti].pinned = false; } self.close_tab(ti); }
                 }
             }
         } else if let Some(tab) = self.tabs.get_mut(self.active_tab) {
@@ -937,7 +942,19 @@ impl ApplicationHandler<(usize, bool)> for App {
                             let x1 = (tx + tab_w).min(max_tab_area);
                             if px >= tx && px < x1 {
                                 clicked_tab = true;
-                                if px >= x1.saturating_sub(18) {
+                                if button == MouseButton::Right {
+                                    let now_pinned = !self.tabs[i].pinned;
+                                    self.tabs[i].pinned = now_pinned;
+                                    let tab = self.tabs.remove(i);
+                                    let pos = if now_pinned {
+                                        self.tabs.iter().position(|t| !t.pinned).unwrap_or(self.tabs.len())
+                                    } else {
+                                        self.tabs.iter().rposition(|t| t.pinned).map(|p| p + 1).unwrap_or(0)
+                                    };
+                                    self.tabs.insert(pos, tab);
+                                    self.active_tab = pos;
+                                    self.relayout();
+                                } else if !self.tabs[i].pinned && px >= x1.saturating_sub(18) {
                                     self.renaming_tab = None;
                                     self.close_tab(i);
                                 } else {
