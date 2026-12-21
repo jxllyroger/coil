@@ -567,6 +567,17 @@ impl App {
                         }
                     }
                 }
+                if st.alt_grid.is_none() && !st.scrollback.is_empty() && r.w > 12 && r.h > 16 {
+                    let sb_len = st.scrollback.len();
+                    let total = sb_len + st.rows;
+                    let track_h = r.h.saturating_sub(8);
+                    let thumb_h = ((st.rows * track_h) / total).max(18).min(track_h);
+                    let pos_from_top = sb_len.saturating_sub(st.scroll_offset);
+                    let thumb_y = r.y + 4 + ((pos_from_top * track_h.saturating_sub(thumb_h)) / sb_len.max(1));
+                    let sb_x = r.x + r.w.saturating_sub(6);
+                    fill_rect(&mut buf, w, h, sb_x, r.y + 4, 4, track_h, 0x27272a);
+                    fill_rect(&mut buf, w, h, sb_x, thumb_y, 4, thumb_h, 0x60a5fa);
+                }
             }
         }
 
@@ -722,7 +733,16 @@ impl ApplicationHandler<(usize, bool)> for App {
                     let (cw, ch) = (self.cell_w, self.cell_h);
                     if let Some(tab) = self.tabs.get_mut(self.active_tab) {
                         if let Some(p) = tab.root.find_mut(tab.active_id) {
-                            let st = p.state.lock().unwrap();
+                            let mut st = p.state.lock().unwrap();
+                            if st.alt_grid.is_none() {
+                                if py < p.rect.y + 8 {
+                                    let step = ((p.rect.y + 8 - py) / ch).max(1);
+                                    st.scroll_offset = (st.scroll_offset + step).min(st.scrollback.len());
+                                } else if py >= p.rect.y + p.rect.h.saturating_sub(8) {
+                                    let step = ((py - (p.rect.y + p.rect.h.saturating_sub(8))) / ch).max(1);
+                                    st.scroll_offset = st.scroll_offset.saturating_sub(step);
+                                }
+                            }
                             let c = (px.saturating_sub(p.rect.x + 8) / cw).min(st.cols - 1);
                             let r = (py.saturating_sub(p.rect.y + 8) / ch).min(st.rows - 1);
                             p.sel_end = Some((c, st.visible_to_abs(r)));
