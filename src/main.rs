@@ -472,7 +472,14 @@ impl App {
                 let sel_w = (tab.title.chars().count() * 8).min(x1.saturating_sub(tx + 24));
                 fill_rect(&mut buf, w, h, tx + 7, by + 6, sel_w + 2, 18, 0x2563eb);
             }
-            let tab_lbl = if self.renaming_tab == Some(i) { format!("{}|", tab.title) } else { tab.title.clone() };
+            let mut has_bell = false;
+            let mut tpanes = Vec::new();
+            tab.root.collect_panes(&mut tpanes);
+            let now = Instant::now();
+            for tp in tpanes {
+                if tp.state.lock().unwrap().bell_until.map(|t| now < t).unwrap_or(false) { has_bell = true; }
+            }
+            let tab_lbl = if self.renaming_tab == Some(i) { format!("{}|", tab.title) } else if has_bell && !act { format!("🔔 {}", tab.title) } else { tab.title.clone() };
             draw_text(&mut buf, w, h, &self.fonts, &mut self.glyph_cache, tx + 8, by + 20, x1.saturating_sub(20), 12.5, if act { 0xffffff } else { 0xa1a1aa }, &tab_lbl);
             draw_text(&mut buf, w, h, &self.fonts, &mut self.glyph_cache, x1.saturating_sub(15), by + 19, x1, 12.0, 0x9ca3af, "x");
             tx = x1 + 3;
@@ -522,10 +529,14 @@ impl App {
                 let r = p.rect;
                 let act = p.id == tab.active_id;
                 fill_rect(&mut buf, w, h, r.x, r.y, r.w, r.h, self.theme.bg);
-                if multi {
+                let mut st = p.state.lock().unwrap();
+                let ringing = st.bell_until.map(|t| Instant::now() < t).unwrap_or(false);
+                if ringing {
+                    stroke_rect(&mut buf, w, h, r.x, r.y, r.w, r.h, 0xfacc15);
+                    stroke_rect(&mut buf, w, h, r.x + 1, r.y + 1, r.w.saturating_sub(2), r.h.saturating_sub(2), 0xfacc15);
+                } else if multi {
                     stroke_rect(&mut buf, w, h, r.x, r.y, r.w, r.h, if act { 0x60a5fa } else { 0x3f3f46 });
                 }
-                let mut st = p.state.lock().unwrap();
                 let hover_url = if hit(self.cursor_px.0, self.cursor_px.1, r.x, r.y, r.w, r.h) {
                     let hc = (self.cursor_px.0.saturating_sub(r.x + 8) / self.cell_w).min(st.cols.saturating_sub(1));
                     let hr = (self.cursor_px.1.saturating_sub(r.y + 8) / self.cell_h).min(st.rows.saturating_sub(1));
@@ -996,6 +1007,23 @@ let mut panes = Vec::new();
 tab.root.collect_panes(&mut panes);
 if let Some(hit_id) = panes.iter().find(|p| hit(px, py, p.rect.x, p.rect.y, p.rect.w, p.rect.h)).map(|p| p.id) {
 tab.active_id = hit_id;
+                        if self.mods.state().control_key() {
+                            if let Some(url) = tab.root.find_mut(hit_id).and_then(|pane| {
+                                let st = pane.state.lock().unwrap();
+                                st.url_at(
+                                    (px.saturating_sub(pane.rect.x + 8) / cw).min(st.cols - 1),
+                                    (py.saturating_sub(pane.rect.y + 8) / ch).min(st.rows - 1),
+                                ).map(|(u, _, _)| u)
+                            }) {
+                                if button == MouseButton::Left {
+                                    let _ = std::process::Command::new("xdg-open").arg(&url).spawn();
+                                } else if button == MouseButton::Right {
+                                    set_clip("clipboard", &url);
+                                }
+                                if let Some(win) = &self.window { win.request_redraw(); }
+                                return;
+                            }
+                        }
                         if button == MouseButton::Right {
                             self.context_menu = Some((px, py));
                             self.context_url = tab.root.find_mut(hit_id).and_then(|pane| {
