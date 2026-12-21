@@ -166,6 +166,7 @@ struct App {
     mods: Modifiers,
     cursor_px: (usize, usize),
     selecting: bool,
+    pending_url: Option<String>,
     last_click: Option<(Instant, usize, usize, u8)>,
     views: ViewState,
     window: Option<Rc<Window>>,
@@ -519,7 +520,7 @@ impl App {
                     stroke_rect(&mut buf, w, h, r.x, r.y, r.w, r.h, if act { 0x60a5fa } else { 0x3f3f46 });
                 }
                 let mut st = p.state.lock().unwrap();
-                let hover_url = if self.mods.state().control_key() && hit(self.cursor_px.0, self.cursor_px.1, r.x, r.y, r.w, r.h) {
+                let hover_url = if hit(self.cursor_px.0, self.cursor_px.1, r.x, r.y, r.w, r.h) {
                     let hc = (self.cursor_px.0.saturating_sub(r.x + 8) / self.cell_w).min(st.cols.saturating_sub(1));
                     let hr = (self.cursor_px.1.saturating_sub(r.y + 8) / self.cell_h).min(st.rows.saturating_sub(1));
                     st.url_at(hc, hr).map(|(_, a, b)| (a, b))
@@ -965,13 +966,7 @@ if let Some(p) = tab.root.find_mut(hit_id) {
 let st = p.state.lock().unwrap();
 let c = (px.saturating_sub(p.rect.x + 8) / cw).min(st.cols - 1);
 let r = (py.saturating_sub(p.rect.y + 8) / ch).min(st.rows - 1);
-if button == MouseButton::Left && self.mods.state().control_key() {
-if let Some((url, _, _)) = st.url_at(c, r) {
-let _ = std::process::Command::new("xdg-open").arg(&url).spawn();
-if let Some(win) = &self.window { win.request_redraw(); }
-return;
-}
-}
+self.pending_url = if button == MouseButton::Left { st.url_at(c, r).map(|(u, _, _)| u) } else { None };
 let now = Instant::now();
 let cnt = match self.last_click {
 Some((t, lc, lr, n)) if now.duration_since(t).as_millis() < 400 && lc == c && lr == r => (n % 3) + 1,
@@ -1005,12 +1000,15 @@ if let Some(win) = &self.window { win.request_redraw(); }
 }
 WindowEvent::MouseInput { state: ElementState::Released, button: MouseButton::Left, .. } => {
 self.selecting = false;
+let click_url = self.pending_url.take();
 if let Some(tab) = self.tabs.get_mut(self.active_tab) {
 if let Some(p) = tab.root.find_mut(tab.active_id) {
 if let (Some(a), Some(b)) = (p.sel_start, p.sel_end) {
 if a != b {
 let txt = p.state.lock().unwrap().extract_selection(a, b);
 set_clip("primary", &txt);
+} else if let Some(url) = click_url {
+let _ = std::process::Command::new("xdg-open").arg(&url).spawn();
 }
 }
 }
@@ -1323,6 +1321,7 @@ visible: !start_hidden,
 mods: Modifiers::default(),
 cursor_px: (0, 0),
 selecting: false,
+            pending_url: None,
 last_click: None,
 views: ViewState::new(),
 window: None,
