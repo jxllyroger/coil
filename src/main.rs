@@ -519,6 +519,11 @@ impl App {
                     stroke_rect(&mut buf, w, h, r.x, r.y, r.w, r.h, if act { 0x60a5fa } else { 0x3f3f46 });
                 }
                 let mut st = p.state.lock().unwrap();
+                let hover_url = if self.mods.state().control_key() && hit(self.cursor_px.0, self.cursor_px.1, r.x, r.y, r.w, r.h) {
+                    let hc = (self.cursor_px.0.saturating_sub(r.x + 8) / self.cell_w).min(st.cols.saturating_sub(1));
+                    let hr = (self.cursor_px.1.saturating_sub(r.y + 8) / self.cell_h).min(st.rows.saturating_sub(1));
+                    st.url_at(hc, hr).map(|(_, a, b)| (a, b))
+                } else { None };
                 if st.scrollback_dropped > 0 {
                     let d = st.scrollback_dropped;
                     st.scrollback_dropped = 0;
@@ -559,7 +564,8 @@ impl App {
                             let s = cell.ch.to_string();
                             draw_text(&mut buf, w, h, &self.fonts, &mut self.glyph_cache, px0, py0 + self.cell_h - 4, r.x + r.w, self.font_size, fg, &s);
                         }
-                        if (cell.attrs & 4) != 0 {
+                        let in_url = matches!(hover_url, Some((ua, ub)) if (abs_r, col) >= (ua.1, ua.0) && (abs_r, col) <= (ub.1, ub.0));
+                        if (cell.attrs & 4) != 0 || in_url {
                             fill_rect(&mut buf, w, h, px0, py0 + self.cell_h.saturating_sub(2), self.cell_w, 1, fg);
                         }
                         if (cell.attrs & 8) != 0 {
@@ -959,6 +965,13 @@ if let Some(p) = tab.root.find_mut(hit_id) {
 let st = p.state.lock().unwrap();
 let c = (px.saturating_sub(p.rect.x + 8) / cw).min(st.cols - 1);
 let r = (py.saturating_sub(p.rect.y + 8) / ch).min(st.rows - 1);
+if button == MouseButton::Left && self.mods.state().control_key() {
+if let Some((url, _, _)) = st.url_at(c, r) {
+let _ = std::process::Command::new("xdg-open").arg(&url).spawn();
+if let Some(win) = &self.window { win.request_redraw(); }
+return;
+}
+}
 let now = Instant::now();
 let cnt = match self.last_click {
 Some((t, lc, lr, n)) if now.duration_since(t).as_millis() < 400 && lc == c && lr == r => (n % 3) + 1,

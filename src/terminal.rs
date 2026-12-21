@@ -194,6 +194,35 @@ impl TermState {
         }
     }
 
+    pub fn url_at(&self, col: usize, row: usize) -> Option<(String, (usize, usize), (usize, usize))> {
+        let ((_, r0), (_, r1)) = self.line_bounds(row)?;
+        let abs_target = self.visible_to_abs(row);
+        let (mut chars, mut coords) = (Vec::new(), Vec::new());
+        let mut target_idx = None;
+        for r in r0..=r1 {
+            let line = self.abs_line(r)?;
+            for (c, cell) in line.iter().enumerate() {
+                if cell.ch == '\0' { continue; }
+                if r == abs_target && c == col { target_idx = Some(chars.len()); }
+                chars.push(cell.ch);
+                coords.push((c, r));
+            }
+        }
+        let idx = target_idx?;
+        let is_url_ch = |ch: char| !ch.is_whitespace() && !"<>{}|\\^`\"'".contains(ch);
+        if !is_url_ch(chars[idx]) { return None; }
+        let (mut a, mut b) = (idx, idx);
+        while a > 0 && is_url_ch(chars[a - 1]) { a -= 1; }
+        while b + 1 < chars.len() && is_url_ch(chars[b + 1]) { b += 1; }
+        while b > a && ".,;:!?)]".contains(chars[b]) { b -= 1; }
+        let s: String = chars[a..=b].iter().collect();
+        if s.starts_with("http://") || s.starts_with("https://") {
+            Some((s, coords[a], coords[b]))
+        } else {
+            None
+        }
+    }
+
     pub fn word_bounds(&self, col: usize, row: usize) -> Option<((usize, usize), (usize, usize))> {
         let line = self.visible_line(row)?;
         if col >= line.len() {
