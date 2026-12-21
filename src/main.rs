@@ -160,6 +160,7 @@ struct App {
     context_menu: Option<(usize, usize)>,
     context_url: Option<String>,
     renaming_tab: Option<usize>,
+    dragging_tab: Option<usize>,
     last_tab_click: Option<(usize, std::time::Instant)>,
     dropdown_mode: bool,
     start_hidden: bool,
@@ -741,6 +742,19 @@ impl ApplicationHandler<(usize, bool)> for App {
             WindowEvent::CursorMoved { position, .. } => {
                 let (px, py) = (position.x.max(0.0) as usize, position.y.max(0.0) as usize);
                 self.cursor_px = (px, py);
+                if let (Some(from), Some(win)) = (self.dragging_tab, &self.window) {
+                    let w = win.inner_size().width as usize;
+                    let max_tab_area = w.saturating_sub(68);
+                    if !self.tabs.is_empty() && px >= 98 && px < max_tab_area {
+                        let tab_w = (max_tab_area.saturating_sub(98) / self.tabs.len()).clamp(80, 180);
+                        let to = ((px - 98) / (tab_w + 3)).min(self.tabs.len() - 1);
+                        if from != to {
+                            self.tabs.swap(from, to);
+                            self.active_tab = to;
+                            self.dragging_tab = Some(to);
+                        }
+                    }
+                }
                 if self.selecting {
                     let (cw, ch) = (self.cell_w, self.cell_h);
                     if let Some(tab) = self.tabs.get_mut(self.active_tab) {
@@ -900,6 +914,7 @@ impl ApplicationHandler<(usize, bool)> for App {
                                     let is_dbl = matches!(self.last_tab_click, Some((prev_i, t)) if prev_i == i && now.duration_since(t).as_millis() < 400);
                                     self.last_tab_click = Some((i, now));
                                     self.active_tab = i;
+                                    if !is_dbl && button == MouseButton::Left { self.dragging_tab = Some(i); }
                                     self.views.screen = Screen::Terminal;
                                     if is_dbl {
                                         self.renaming_tab = Some(i);
@@ -1017,6 +1032,7 @@ p.sel_end = Some(pos);
 if let Some(win) = &self.window { win.request_redraw(); }
 }
 WindowEvent::MouseInput { state: ElementState::Released, button: MouseButton::Left, .. } => {
+self.dragging_tab = None;
 self.selecting = false;
 if let Some(tab) = self.tabs.get_mut(self.active_tab) {
 if let Some(p) = tab.root.find_mut(tab.active_id) {
@@ -1330,6 +1346,7 @@ right_menu_open: false,
         context_menu: None,
         context_url: None,
         renaming_tab: None,
+        dragging_tab: None,
         last_tab_click: None,
 dropdown_mode: force_dropdown,
 start_hidden,
