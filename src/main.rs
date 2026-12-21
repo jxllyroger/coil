@@ -480,8 +480,8 @@ impl App {
             for tp in tpanes {
                 if tp.state.lock().unwrap().bell_until.map(|t| now < t).unwrap_or(false) { has_bell = true; }
             }
-            let base_title = if tab.pinned { format!("📌 {}", tab.title) } else { tab.title.clone() };
-            let tab_lbl = if self.renaming_tab == Some(i) { format!("{}|", tab.title) } else if has_bell && !act { format!("🔔 {}", base_title) } else { base_title };
+            let base_title = if tab.pinned { format!("★ {}", tab.title) } else { tab.title.clone() };
+            let tab_lbl = if self.renaming_tab == Some(i) { format!("{}|", tab.title) } else if has_bell && !act { format!("! {}", base_title) } else { base_title };
             let right_pad = if tab.pinned { 8 } else { 20 };
             draw_text(&mut buf, w, h, &self.fonts, &mut self.glyph_cache, tx + 8, by + 20, x1.saturating_sub(right_pad), 12.5, if act { 0xffffff } else { 0xa1a1aa }, &tab_lbl);
             if !tab.pinned {
@@ -923,6 +923,8 @@ impl ApplicationHandler<(usize, bool)> for App {
                 }
                 if py >= by && py < by + TOP_BAR_H {
                     self.sidebar_focus_filter = false;
+self.renaming_tab = None;
+self.renaming_selected = false;
                     if hit(px, py, 4, by + 3, 28, 24) {
                         self.sidebar_open = !self.sidebar_open;
                         save_setting("sidebar_visible", if self.sidebar_open { "true" } else { "false" });
@@ -964,10 +966,10 @@ impl ApplicationHandler<(usize, bool)> for App {
                                     self.active_tab = i;
                                     if !is_dbl && button == MouseButton::Left { self.dragging_tab = Some(i); }
                                     self.views.screen = Screen::Terminal;
-                                    if is_dbl {
+                                    if is_dbl && self.renaming_tab != Some(i) {
                                         self.renaming_tab = Some(i);
                                         self.renaming_selected = true;
-                                    } else if self.renaming_tab != Some(i) {
+                                    } else {
                                         self.renaming_tab = None;
                                         self.renaming_selected = false;
                                     }
