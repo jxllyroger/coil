@@ -657,10 +657,10 @@ impl ApplicationHandler<(usize, bool)> for App {
             let surf = Surface::new(&ctx, win.clone()).unwrap();
             self.window = Some(win);
             self.surface = Some(surf);
-            self.add_tab("local", None);
             if self.dropdown_mode {
                 self.apply_dropdown_mode(true);
             }
+            self.add_tab("local", None);
         }
     }
 
