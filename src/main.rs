@@ -158,6 +158,7 @@ struct App {
     ssh_menu_open: bool,
     right_menu_open: bool,
     context_menu: Option<(usize, usize)>,
+    context_url: Option<String>,
     renaming_tab: Option<usize>,
     last_tab_click: Option<(usize, std::time::Instant)>,
     dropdown_mode: bool,
@@ -166,7 +167,6 @@ struct App {
     mods: Modifiers,
     cursor_px: (usize, usize),
     selecting: bool,
-    pending_url: Option<String>,
     last_click: Option<(Instant, usize, usize, u8)>,
     views: ViewState,
     window: Option<Rc<Window>>,
@@ -626,13 +626,18 @@ impl App {
 
         if let Some((cx, cy)) = self.context_menu {
             let mw = 215usize;
-            let items = [
+            let mut items: Vec<&str> = Vec::new();
+            if self.context_url.is_some() {
+                items.push("Open Link");
+                items.push("Copy Link");
+            }
+            items.extend_from_slice(&[
                 "Copy (Ctrl+Shift+C)",
                 "Paste (Ctrl+Shift+V)",
                 "Split Right (Ctrl+Shift+E)",
                 "Split Down (Ctrl+Shift+O)",
                 "Close Split (Ctrl+Shift+W)",
-            ];
+            ]);
             let mh = items.len() * 26 + 6;
             let mx = cx.min(w.saturating_sub(mw + 2));
             let my = cy.min(h.saturating_sub(mh + 2));
@@ -764,12 +769,19 @@ impl ApplicationHandler<(usize, bool)> for App {
                 let h = self.window.as_ref().map(|w| w.inner_size().height as usize).unwrap_or(720);
 
                 if let Some((cx, cy)) = self.context_menu.take() {
+                    let ctx_url = self.context_url.take();
+                    let extra = if ctx_url.is_some() { 2 } else { 0 };
                     let mw = 215usize;
-                    let mh = 5 * 26 + 6;
+                    let mh = (5 + extra) * 26 + 6;
                     let mx = cx.min(w.saturating_sub(mw + 2));
                     let my = cy.min(h.saturating_sub(mh + 2));
                     if hit(px, py, mx, my, mw, mh) {
-                        let idx = (py.saturating_sub(my + 3)) / 26;
+                        let raw_idx = (py.saturating_sub(my + 3)) / 26;
+                        if let Some(url) = ctx_url {
+                            if raw_idx == 0 { let _ = std::process::Command::new("xdg-open").arg(&url).spawn(); if let Some(win) = &self.window { win.request_redraw(); } return; }
+                            if raw_idx == 1 { set_clip("clipboard", &url); if let Some(win) = &self.window { win.request_redraw(); } return; }
+                        }
+                        let idx = raw_idx.saturating_sub(extra);
                         match idx {
                             0 => {
                                 if let Some(tab) = self.tabs.get(self.active_tab) {
@@ -959,6 +971,13 @@ if let Some(hit_id) = panes.iter().find(|p| hit(px, py, p.rect.x, p.rect.y, p.re
 tab.active_id = hit_id;
                         if button == MouseButton::Right {
                             self.context_menu = Some((px, py));
+                            self.context_url = tab.root.find_mut(hit_id).and_then(|pane| {
+                                let st = pane.state.lock().unwrap();
+                                st.url_at(
+                                    (px.saturating_sub(pane.rect.x + 8) / cw).min(st.cols - 1),
+                                    (py.saturating_sub(pane.rect.y + 8) / ch).min(st.rows - 1),
+                                ).map(|(u, _, _)| u)
+                            });
                             if let Some(win) = &self.window { win.request_redraw(); }
                             return;
                         }
@@ -966,7 +985,6 @@ if let Some(p) = tab.root.find_mut(hit_id) {
 let st = p.state.lock().unwrap();
 let c = (px.saturating_sub(p.rect.x + 8) / cw).min(st.cols - 1);
 let r = (py.saturating_sub(p.rect.y + 8) / ch).min(st.rows - 1);
-self.pending_url = if button == MouseButton::Left { st.url_at(c, r).map(|(u, _, _)| u) } else { None };
 let now = Instant::now();
 let cnt = match self.last_click {
 Some((t, lc, lr, n)) if now.duration_since(t).as_millis() < 400 && lc == c && lr == r => (n % 3) + 1,
@@ -1000,15 +1018,12 @@ if let Some(win) = &self.window { win.request_redraw(); }
 }
 WindowEvent::MouseInput { state: ElementState::Released, button: MouseButton::Left, .. } => {
 self.selecting = false;
-let click_url = self.pending_url.take();
 if let Some(tab) = self.tabs.get_mut(self.active_tab) {
 if let Some(p) = tab.root.find_mut(tab.active_id) {
 if let (Some(a), Some(b)) = (p.sel_start, p.sel_end) {
 if a != b {
 let txt = p.state.lock().unwrap().extract_selection(a, b);
 set_clip("primary", &txt);
-} else if let Some(url) = click_url {
-let _ = std::process::Command::new("xdg-open").arg(&url).spawn();
 }
 }
 }
@@ -1313,6 +1328,7 @@ broadcast: false,
 ssh_menu_open: false,
 right_menu_open: false,
         context_menu: None,
+        context_url: None,
         renaming_tab: None,
         last_tab_click: None,
 dropdown_mode: force_dropdown,
@@ -1321,7 +1337,6 @@ visible: !start_hidden,
 mods: Modifiers::default(),
 cursor_px: (0, 0),
 selecting: false,
-            pending_url: None,
 last_click: None,
 views: ViewState::new(),
 window: None,
