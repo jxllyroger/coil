@@ -426,7 +426,16 @@ pub fn handle_overlay_key(vs: &mut ViewState, key: &Key, ctrl: bool) -> OverlayA
     match key {
         Key::Named(NamedKey::Escape) => { vs.screen = Screen::Terminal; OverlayAction::Redraw }
         Key::Named(NamedKey::ArrowUp) => { vs.selected_idx = vs.selected_idx.saturating_sub(1); OverlayAction::Redraw }
-        Key::Named(NamedKey::ArrowDown) => { vs.selected_idx += 1; OverlayAction::Redraw }
+        Key::Named(NamedKey::ArrowDown) => {
+            let len = match vs.screen {
+                Screen::OneLiners => get_oneliners().len(),
+                Screen::Recipes => get_recipes().len(),
+                Screen::SshConfig => parse_ssh_config().len(),
+                _ => 0,
+            };
+            if len > 0 { vs.selected_idx = (vs.selected_idx + 1).min(len - 1); }
+            OverlayAction::Redraw
+        }
         Key::Character(s) if s.eq_ignore_ascii_case("a") => {
             vs.form = Some(match vs.screen {
                 Screen::OneLiners => InlineForm {
@@ -498,6 +507,7 @@ _ => {}
 OverlayAction::Redraw
 }
 Key::Character(s) if s.eq_ignore_ascii_case("d") => {
+vs.selected_idx = vs.selected_idx.saturating_sub(1);
 match vs.screen {
 Screen::OneLiners => if let Some(ol) = get_oneliners().get(vs.selected_idx) {
 delete_oneliner(&ol.name);

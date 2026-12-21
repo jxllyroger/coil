@@ -91,6 +91,19 @@ fn set_clip(selection: &str, text: &str) {
     let _ = tx.try_send((kind, text.to_string()));
 }
 
+fn paste_to_pane(pane: &mut Pane, data: &[u8]) {
+    let bracketed = pane.state.lock().unwrap().bracketed_paste;
+    if bracketed {
+        let mut buf = Vec::with_capacity(data.len() + 12);
+        buf.extend_from_slice(b"\x1b[200~");
+        buf.extend_from_slice(data);
+        buf.extend_from_slice(b"\x1b[201~");
+        pane.write_bytes(&buf);
+    } else {
+        pane.write_bytes(data);
+    }
+}
+
 fn get_clip(selection: &str) -> Option<Vec<u8>> {
     let kind = if selection == "primary" {
         LinuxClipboardKind::Primary
@@ -494,9 +507,9 @@ impl App {
             fill_rect(&mut buf, w, h, 190, bot_bar_y, 72, 26, 0x27272a);
             draw_text(&mut buf, w, h, &self.fonts, &mut self.glyph_cache, 198, bot_bar_y + 18, 260, 11.5, 0xffffff, "Recipes");
         }
-        if let Some(tab) = self.tabs.get(self.active_tab) {
+        if let Some(tab) = self.tabs.get_mut(self.active_tab) {
             let mut panes = Vec::new();
-            tab.root.collect_panes(&mut panes);
+            tab.root.collect_panes_mut(&mut panes);
             let multi = panes.len() > 1;
             for p in panes {
                 let r = p.rect;
@@ -505,7 +518,15 @@ impl App {
                 if multi {
                     stroke_rect(&mut buf, w, h, r.x, r.y, r.w, r.h, if act { 0x60a5fa } else { 0x3f3f46 });
                 }
-                let st = p.state.lock().unwrap();
+                let mut st = p.state.lock().unwrap();
+                if st.scrollback_dropped > 0 {
+                    let d = st.scrollback_dropped;
+                    st.scrollback_dropped = 0;
+                    if let (Some(a), Some(b)) = (p.sel_start, p.sel_end) {
+                        p.sel_start = Some((a.0, a.1.saturating_sub(d)));
+                        p.sel_end = Some((b.0, b.1.saturating_sub(d)));
+                    }
+                }
                 for row in 0..st.rows {
                     let Some(line) = st.visible_line(row) else { continue };
                     let abs_r = st.visible_to_abs(row);
@@ -637,6 +658,13 @@ impl ApplicationHandler<(usize, bool)> for App {
             self.toggle_visor();
             return;
         }
+        if id == usize::MAX - 11 {
+            if let Ok(target) = fs::read_to_string(db_dir().join("ipc_run.tmp")) {
+                let _ = fs::remove_file(db_dir().join("ipc_run.tmp"));
+                self.execute_playbook(target.trim());
+            }
+            return;
+        }
         if exited {
             let ti = self.tabs.iter().position(|t| {
                 let mut ps = Vec::new();
@@ -730,7 +758,7 @@ impl ApplicationHandler<(usize, bool)> for App {
                             1 => {
                                 if let Some(data) = get_clip("clipboard") {
                                     if let Some(tab) = self.tabs.get_mut(self.active_tab) {
-                                        if let Some(p) = tab.root.find_mut(tab.active_id) { p.write_bytes(&data); }
+                                        if let Some(p) = tab.root.find_mut(tab.active_id) { paste_to_pane(p, &data); }
                                     }
                                 }
                             }
@@ -766,7 +794,7 @@ impl ApplicationHandler<(usize, bool)> for App {
                 if button == MouseButton::Middle {
                     if let Some(data) = get_clip("primary") {
                         if let Some(tab) = self.tabs.get_mut(self.active_tab) {
-                            if let Some(p) = tab.root.find_mut(tab.active_id) { p.write_bytes(&data); }
+                            if let Some(p) = tab.root.find_mut(tab.active_id) { paste_to_pane(p, &data); }
                         }
                     }
                     return;
@@ -925,6 +953,12 @@ p.sel_start = Some(a);
 p.sel_end = Some(b);
 set_clip("primary", &st.extract_selection(a, b));
 }
+} else if cnt == 3 {
+if let Some((a, b)) = st.line_bounds(r) {
+p.sel_start = Some(a);
+p.sel_end = Some(b);
+set_clip("primary", &st.extract_selection(a, b));
+}
 } else {
 self.selecting = true;
 let pos = (c, st.visible_to_abs(r));
@@ -1044,6 +1078,11 @@ _ => {}
 if let Some(w) = &self.window { w.request_redraw(); }
 return;
 }
+if ctrl && shift && !alt {
+if let Key::Character(s) = &event.logical_key {
+if s == "+" { self.font_size = (self.font_size + 1.5).min(42.0); self.glyph_cache.clear(); let (m, _) = self.fonts[0].rasterize('M', self.font_size); self.cell_w = m.advance_width.ceil() as usize; self.cell_h = (self.font_size * 1.25).ceil() as usize; self.relayout(); if let Some(w) = &self.window { w.request_redraw(); } return; }
+}
+}
 if ctrl && !shift && !alt {
 if let Key::Character(s) = &event.logical_key {
 match s.to_lowercase().as_str() {
@@ -1059,8 +1098,8 @@ self.views.open_settings();
 if let Some(w) = &self.window { w.request_redraw(); }
 return;
 }
-"=" | "+" => { self.font_size = (self.font_size + 1.5).min(42.0); self.glyph_cache.clear(); self.relayout(); if let Some(w) = &self.window { w.request_redraw(); } return; }
-"-" => { self.font_size = (self.font_size - 1.5).max(9.0); self.glyph_cache.clear(); self.relayout(); if let Some(w) = &self.window { w.request_redraw(); } return; }
+"=" | "+" => { self.font_size = (self.font_size + 1.5).min(42.0); self.glyph_cache.clear(); let (m, _) = self.fonts[0].rasterize('M', self.font_size); self.cell_w = m.advance_width.ceil() as usize; self.cell_h = (self.font_size * 1.25).ceil() as usize; self.relayout(); if let Some(w) = &self.window { w.request_redraw(); } return; }
+"-" => { self.font_size = (self.font_size - 1.5).max(9.0); self.glyph_cache.clear(); let (m, _) = self.fonts[0].rasterize('M', self.font_size); self.cell_w = m.advance_width.ceil() as usize; self.cell_h = (self.font_size * 1.25).ceil() as usize; self.relayout(); if let Some(w) = &self.window { w.request_redraw(); } return; }
 _ => {}
 }
 }
@@ -1110,7 +1149,7 @@ return;
 "v" => {
 if let Some(data) = get_clip("clipboard") {
 if let Some(tab) = self.tabs.get_mut(self.active_tab) {
-if let Some(p) = tab.root.find_mut(tab.active_id) { p.write_bytes(&data); }
+if let Some(p) = tab.root.find_mut(tab.active_id) { paste_to_pane(p, &data); }
 }
 }
 return;
@@ -1126,10 +1165,12 @@ Key::Named(NamedKey::Backspace) => Some(b"\x7f".to_vec()),
 Key::Named(NamedKey::Tab) => Some(b"\t".to_vec()),
 Key::Named(NamedKey::Space) => Some(b" ".to_vec()),
 Key::Named(NamedKey::Escape) => Some(b"\x1b".to_vec()),
-Key::Named(NamedKey::ArrowUp) => Some(b"\x1b[A".to_vec()),
-Key::Named(NamedKey::ArrowDown) => Some(b"\x1b[B".to_vec()),
-Key::Named(NamedKey::ArrowRight) => Some(b"\x1b[C".to_vec()),
-Key::Named(NamedKey::ArrowLeft) => Some(b"\x1b[D".to_vec()),
+Key::Named(NamedKey::ArrowUp | NamedKey::ArrowDown | NamedKey::ArrowRight | NamedKey::ArrowLeft) => {
+let app_cur = self.tabs.get(self.active_tab).and_then(|t| { let mut ps = Vec::new(); t.root.collect_panes(&mut ps); ps.into_iter().find(|p| p.id == t.active_id).map(|p| p.state.lock().unwrap().app_cursor) }).unwrap_or(false);
+let pfx = if app_cur { b"\x1bO" } else { b"\x1b[" };
+let code = match &event.logical_key { Key::Named(NamedKey::ArrowUp) => b'A', Key::Named(NamedKey::ArrowDown) => b'B', Key::Named(NamedKey::ArrowRight) => b'C', _ => b'D' };
+Some(vec![pfx[0], pfx[1], code])
+}
 Key::Named(NamedKey::Home) => Some(b"\x1b[H".to_vec()),
 Key::Named(NamedKey::End) => Some(b"\x1b[F".to_vec()),
 Key::Named(NamedKey::Delete) => Some(b"\x1b[3~".to_vec()),
@@ -1196,8 +1237,13 @@ thread::spawn(move || {
 for mut stream in listener.incoming().flatten() {
 let mut buf = [0u8; 256];
 if let Ok(n) = stream.read(&mut buf) {
-if n > 0 && String::from_utf8_lossy(&buf[..n]).trim() == "TOGGLE" {
-let _ = ipc_proxy.send_event((usize::MAX - 10, false));
+if n > 0 {
+let msg = String::from_utf8_lossy(&buf[..n]).trim().to_string();
+if msg == "TOGGLE" { let _ = ipc_proxy.send_event((usize::MAX - 10, false)); }
+else if let Some(target) = msg.strip_prefix("RUN:") {
+let _ = fs::write(db_dir().join("ipc_run.tmp"), target);
+let _ = ipc_proxy.send_event((usize::MAX - 11, false));
+}
 }
 }
 }
@@ -1219,7 +1265,7 @@ cell_h,
 tabs: Vec::new(),
 active_tab: 0,
 next_id: 1,
-sidebar_open: false,
+sidebar_open: get_setting("sidebar_visible").as_deref() == Some("true"),
 sidebar_filter: String::new(),
 sidebar_focus_filter: false,
 expanded_folders: {
@@ -1246,5 +1292,11 @@ window: None,
 surface: None,
 };
 app.rebuild_sidebar();
+if let Some(pos) = args.iter().position(|a| a == "--run") {
+if let Some(target) = args.get(pos + 1) {
+let _ = fs::write(db_dir().join("ipc_run.tmp"), target);
+let _ = app.proxy.send_event((usize::MAX - 11, false));
+}
+}
 event_loop.run_app(&mut app).unwrap();
 }

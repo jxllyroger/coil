@@ -122,7 +122,7 @@ where
                     on_trigger();
                 }
                 Ok(Some(_)) => {}
-                Ok(None) => std::thread::sleep(std::time::Duration::from_millis(25)),
+                Ok(None) => std::thread::sleep(std::time::Duration::from_millis(5)),
                 Err(_) => break,
             }
         }

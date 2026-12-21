@@ -95,12 +95,15 @@ pub struct TermState {
     pub cols: usize,
     pub rows: usize,
     pub grid: Vec<Vec<Cell>>,
+    pub wrapped: Vec<bool>,
     pub alt_grid: Option<Vec<Vec<Cell>>>,
     pub saved_cursor: (usize, usize),
     pub scroll_top: usize,
     pub scroll_bottom: usize,
     pub scrollback: VecDeque<Vec<Cell>>,
+    pub scrollback_wrapped: VecDeque<bool>,
     pub scrollback_cap: usize,
+    pub scrollback_dropped: usize,
     pub scroll_offset: usize,
     pub cx: usize,
     pub cy: usize,
@@ -133,12 +136,15 @@ impl TermState {
             cols,
             rows,
             grid: vec![vec![blank; cols]; rows],
+            wrapped: vec![false; rows],
             alt_grid: None,
             saved_cursor: (0, 0),
             scroll_top: 0,
             scroll_bottom: rows.saturating_sub(1),
             scrollback: VecDeque::new(),
+            scrollback_wrapped: VecDeque::new(),
             scrollback_cap,
+            scrollback_dropped: 0,
             scroll_offset: 0,
             cx: 0,
             cy: 0,
@@ -208,24 +214,41 @@ impl TermState {
         Some(((c0, row), (c1, row)))
     }
 
+    pub fn abs_wrapped(&self, abs_row: usize) -> bool {
+        if self.alt_grid.is_some() {
+            self.wrapped.get(abs_row).copied().unwrap_or(false)
+        } else if abs_row < self.scrollback_wrapped.len() {
+            self.scrollback_wrapped.get(abs_row).copied().unwrap_or(false)
+        } else {
+            self.wrapped.get(abs_row - self.scrollback_wrapped.len()).copied().unwrap_or(false)
+        }
+    }
+
+    pub fn line_bounds(&self, row: usize) -> Option<((usize, usize), (usize, usize))> {
+        let line = self.visible_line(row)?;
+        let (mut r0, mut r1) = (self.visible_to_abs(row), self.visible_to_abs(row));
+        while r0 > 0 && self.abs_wrapped(r0 - 1) { r0 -= 1; }
+        let max_r = if self.alt_grid.is_some() { self.rows } else { self.scrollback.len() + self.rows };
+        while r1 + 1 < max_r && self.abs_wrapped(r1) { r1 += 1; }
+        let end_col = self.abs_line(r1).map(|l| l.len().saturating_sub(1)).unwrap_or(line.len().saturating_sub(1));
+        Some(((0, r0), (end_col, r1)))
+    }
+
     pub fn extract_selection(&self, a: (usize, usize), b: (usize, usize)) -> String {
         let (start, end) = if (a.1, a.0) <= (b.1, b.0) { (a, b) } else { (b, a) };
         let max_row = if self.alt_grid.is_some() { self.rows } else { self.scrollback.len() + self.rows };
-        let mut lines = Vec::new();
+        let mut out = String::new();
         for r in start.1..=end.1.min(max_row.saturating_sub(1)) {
             let Some(line) = self.abs_line(r) else { continue };
             let c0 = if r == start.1 { start.0 } else { 0 };
-            let c1 = if r == end.1 {
-                end.0.min(line.len().saturating_sub(1))
-            } else {
-                line.len().saturating_sub(1)
-            };
+            let c1 = if r == end.1 { end.0.min(line.len().saturating_sub(1)) } else { line.len().saturating_sub(1) };
             if c0 <= c1 && c0 < line.len() {
                 let s: String = line[c0..=c1].iter().filter(|cell| cell.ch != '\0').map(|cell| cell.ch).collect();
-                lines.push(s.trim_end().to_string());
+                if self.abs_wrapped(r) && r < end.1 { out.push_str(&s); }
+                else { out.push_str(s.trim_end()); if r < end.1 { out.push('\n'); } }
             }
         }
-        lines.join("\n")
+        out
     }
 
     pub fn resize(&mut self, cols: usize, rows: usize) {
@@ -234,18 +257,14 @@ impl TermState {
             return;
         }
         let mut ng = vec![vec![self.blank(); cols]; rows];
+        let mut nw = vec![false; rows];
         for r in 0..rows.min(self.rows) {
-            for c in 0..cols.min(self.cols) {
-                ng[r][c] = self.grid[r][c];
-            }
+            nw[r] = self.wrapped.get(r).copied().unwrap_or(false);
+            for c in 0..cols.min(self.cols) { ng[r][c] = self.grid[r][c]; }
         }
-        self.cols = cols;
-        self.rows = rows;
-        self.grid = ng;
-        self.scroll_top = 0;
-        self.scroll_bottom = rows - 1;
-        self.cx = self.cx.min(cols - 1);
-        self.cy = self.cy.min(rows - 1);
+        self.cols = cols; self.rows = rows; self.grid = ng; self.wrapped = nw;
+        self.scroll_top = 0; self.scroll_bottom = rows - 1;
+        self.cx = self.cx.min(cols - 1); self.cy = self.cy.min(rows - 1);
     }
 
     fn newline(&mut self) {
@@ -253,13 +272,18 @@ impl TermState {
         let top_idx = self.scroll_top.min(bot);
         if self.cy == bot {
             let removed = self.grid.remove(top_idx);
+            let rem_w = self.wrapped.remove(top_idx);
             if top_idx == 0 && self.alt_grid.is_none() && self.scrollback_cap > 0 {
                 if self.scrollback.len() >= self.scrollback_cap {
                     self.scrollback.pop_front();
+                    self.scrollback_wrapped.pop_front();
+                    self.scrollback_dropped += 1;
                 }
                 self.scrollback.push_back(removed);
+                self.scrollback_wrapped.push_back(rem_w);
             }
             self.grid.insert(bot, vec![self.blank(); self.cols]);
+            self.wrapped.insert(bot, false);
         } else if self.cy + 1 < self.rows {
             self.cy += 1;
         }
@@ -272,9 +296,8 @@ impl Perform for TermState {
         self.last_char = c;
         let w = char_width(c);
         if self.cx + w > self.cols {
-            if self.cx < self.cols {
-                self.grid[self.cy][self.cx] = self.blank();
-            }
+            if self.cx < self.cols { self.grid[self.cy][self.cx] = self.blank(); }
+            self.wrapped[self.cy] = true;
             self.cx = 0;
             self.newline();
         }
@@ -289,7 +312,7 @@ impl Perform for TermState {
     fn execute(&mut self, byte: u8) {
         match byte {
             0x07 => self.bell_until = Some(Instant::now() + Duration::from_millis(120)),
-            b'\n' => self.newline(),
+            b'\n' => { self.wrapped[self.cy] = false; self.newline(); },
             b'\r' => self.cx = 0,
             0x08 => self.cx = self.cx.saturating_sub(1),
             b'\t' => self.cx = ((self.cx / 8 + 1) * 8).min(self.cols - 1),
@@ -382,7 +405,7 @@ impl Perform for TermState {
             }
             'J' => match first {
                 2 | 3 => {
-                    if first == 3 { self.scrollback.clear(); self.scroll_offset = 0; }
+                    if first == 3 { self.scrollback_dropped += self.scrollback.len(); self.scrollback.clear(); self.scroll_offset = 0; }
                     self.grid = vec![vec![blank; self.cols]; self.rows];
                     self.cx = 0; self.cy = 0;
                 }
@@ -407,15 +430,17 @@ impl Perform for TermState {
                 self.cx = 0; self.cy = 0;
             }
             '@' => {
-                let n = (first.max(1) as usize).min(self.cols - self.cx);
+                let cx = self.cx.min(self.cols - 1);
+                let n = (first.max(1) as usize).min(self.cols - cx);
                 let row = &mut self.grid[self.cy];
                 row.drain((self.cols - n)..self.cols);
-                for _ in 0..n { row.insert(self.cx, blank); }
+                for _ in 0..n { row.insert(cx, blank); }
             }
             'P' => {
-                let n = (first.max(1) as usize).min(self.cols - self.cx);
+                let cx = self.cx.min(self.cols - 1);
+                let n = (first.max(1) as usize).min(self.cols - cx);
                 let row = &mut self.grid[self.cy];
-                row.drain(self.cx..(self.cx + n));
+                row.drain(cx..(cx + n));
                 row.resize(self.cols, blank);
             }
             'X' => for c in self.cx..(self.cx + (first.max(1) as usize).min(self.cols - self.cx)) { self.grid[self.cy][c] = blank; },
@@ -733,7 +758,12 @@ pub fn close_pane(node: Node, target: usize) -> (Option<Node>, bool) {
                     None => (na, true),
                 };
             }
-            (Some(Node::Split { vertical, ratio, a: Box::new(na.unwrap()), b: Box::new(nb.unwrap()) }), false)
+            match (na, nb) {
+                (Some(la), Some(lb)) => (Some(Node::Split { vertical, ratio, a: Box::new(la), b: Box::new(lb) }), false),
+                (Some(la), None) => (Some(la), false),
+                (None, Some(lb)) => (Some(lb), false),
+                (None, None) => (None, false),
+            }
         }
     }
 }

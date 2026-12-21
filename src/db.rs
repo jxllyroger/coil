@@ -358,7 +358,7 @@ pub fn apply_bootstrap(command: &str) -> String {
         return command.to_string();
     };
     let boot_cmd = ol.command.trim();
-    if boot_cmd.is_empty() || command.trim() == boot_cmd || command.trim_start().starts_with(boot_cmd) {
+    if boot_cmd.is_empty() || (command.trim_start().starts_with(boot_cmd) && command.trim() != boot_cmd) {
         return command.to_string();
     }
     let smart = get_setting("bootstrap_smart").unwrap_or_else(|| "true".to_string()) == "true";
