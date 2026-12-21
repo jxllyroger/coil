@@ -677,8 +677,9 @@ impl ApplicationHandler<(usize, bool)> for App {
             self.surface = Some(surf);
             if self.dropdown_mode {
                 self.apply_dropdown_mode(true);
+            } else {
+                self.add_tab("local", None);
             }
-            self.add_tab("local", None);
         }
     }
 
@@ -741,7 +742,11 @@ impl ApplicationHandler<(usize, bool)> for App {
             }
             WindowEvent::ModifiersChanged(m) => { self.mods = m; if let Some(w) = &self.window { w.request_redraw(); } }
             WindowEvent::Resized(_) => {
-                self.relayout();
+                if self.tabs.is_empty() {
+                    self.add_tab("local", None);
+                } else {
+                    self.relayout();
+                }
                 if let Some(w) = &self.window { w.request_redraw(); }
             }
             WindowEvent::CursorMoved { position, .. } => {
