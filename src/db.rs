@@ -365,8 +365,6 @@ pub fn apply_bootstrap(command: &str) -> String {
     if smart && !uses_bootstrap_vars(command, boot_cmd) {
         return command.to_string();
     }
-    let guarded_boot = format!(
-        r#"[ "$_COIL_HOST" = "$(hostname)" ] || {{ _COIL_HOST="$(hostname)"; {boot_cmd}; }}"#
-    );
+    let guarded_boot = format!("stty -echo 2>/dev/null; {boot_cmd}; stty echo 2>/dev/null");
     format!("{guarded_boot}\n{command}")
 }
