@@ -2,9 +2,9 @@
     "oneliners": [
         {
             "name": "Bootstrap",
-            "command": "if [ -z \"$PANEL\" ]; then\n    PANEL=\"Standalone (No Panel)\"\n    DOMLOG_GLOB=\"/var/log/apache2/access* /var/log/httpd/access* /var/log/nginx/access*\"\n    FPM_POOL_GLOB=\"/etc/php/*/fpm/pool.d/*.conf /etc/php-fpm.d/*.conf\"\n    FPM_LOG_GLOB=\"/var/log/php*-fpm.log /var/log/php-fpm/error.log\"\n\n    if [[ -d /usr/local/cpanel ]] || [[ -f /usr/local/cpanel/cpanel ]]; then\n        PANEL=\"cPanel/WHM ($(cat /usr/local/cpanel/version 2>/dev/null || echo 'unknown'))\"\n        DOMLOG_GLOB=\"/usr/local/apache/domlogs/*/*\"\n        FPM_POOL_GLOB=\"/opt/cpanel/ea-php*/root/etc/php-fpm.d/*.conf\"\n        FPM_LOG_GLOB=\"/opt/cpanel/ea-php*/root/usr/var/log/php-fpm/*\"\n    elif [[ -d /usr/local/directadmin ]] || [[ -f /usr/local/directadmin/directadmin ]]; then\n        PANEL=\"DirectAdmin ($(/usr/local/directadmin/directadmin v 2>/dev/null | awk '{print $2}' | grep . || echo 'installed'))\"\n        DOMLOG_GLOB=\"/var/log/httpd/domains/*.log /var/log/nginx/domains/*.log\"\n        FPM_POOL_GLOB=\"/usr/local/directadmin/data/users/*/php/php-fpm*.conf /usr/local/php*/etc/php-fpm.d/*.conf\"\n        FPM_LOG_GLOB=\"/usr/local/php*/var/log/php-fpm.log /var/log/php-fpm*.log\"\n    elif [[ -d /usr/local/psa ]] || [[ -d /opt/psa ]] || [[ -f /usr/local/psa/bin/sw-engine-pleskrun ]]; then\n        PANEL=\"Plesk ($(cat /usr/local/psa/version 2>/dev/null | awk '{print $1}' | grep . || echo 'installed'))\"\n        DOMLOG_GLOB=\"/var/www/vhosts/system/*/logs/*access*log\"\n        FPM_POOL_GLOB=\"/opt/plesk/php/*/etc/php-fpm.d/*.conf /etc/php/*/fpm/pool.d/*.conf\"\n        FPM_LOG_GLOB=\"/var/log/plesk-php*-fpm/error.log\"\n    fi\nfi",
+            "command": "if [ \"$_COIL_BOOT_HOST\" != \"$(hostname)\" ]; then\n    _COIL_BOOT_HOST=\"$(hostname)\"\n    PANEL=\"Standalone (No Panel)\"\n    DOMLOG_GLOB=\"/var/log/apache2/access* /var/log/httpd/access* /var/log/nginx/access*\"\n    ERRLOG_GLOB=\"/var/log/apache2/error* /var/log/httpd/error* /var/log/nginx/error*\"\n    FPM_POOL_GLOB=\"/etc/php/*/fpm/pool.d/*.conf /etc/php-fpm.d/*.conf\"\n    FPM_LOG_GLOB=\"/var/log/php*-fpm.log /var/log/php-fpm/error.log\"\n    MAIL_LOG=\"/var/log/maillog /var/log/mail.log\"\n    DB_LOG=\"/var/log/mysql/error.log /var/log/mariadb/mariadb.log /var/lib/mysql/*.err\"\n    FW_LOG=\"/var/log/lfd.log /var/log/fail2ban.log /var/log/ufw.log /var/log/secure /var/log/auth.log\"\n\n    if [ -d /usr/local/cpanel ] || [ -f /usr/local/cpanel/cpanel ]; then\n        PANEL=\"cPanel/WHM ($(cat /usr/local/cpanel/version 2>/dev/null || echo 'unknown'))\"\n        DOMLOG_GLOB=\"/usr/local/apache/domlogs/*/*\"\n        ERRLOG_GLOB=\"/usr/local/apache/logs/error_log /home/*/logs/*.php.error.log\"\n        FPM_POOL_GLOB=\"/opt/cpanel/ea-php*/root/etc/php-fpm.d/*.conf\"\n        FPM_LOG_GLOB=\"/opt/cpanel/ea-php*/root/usr/var/log/php-fpm/*\"\n        MAIL_LOG=\"/var/log/exim_mainlog /var/log/maillog\"\n    elif [ -d /usr/local/directadmin ] || [ -f /usr/local/directadmin/directadmin ]; then\n        PANEL=\"DirectAdmin ($(/usr/local/directadmin/directadmin v 2>/dev/null | awk '{print $2}' | grep . || echo 'installed'))\"\n        DOMLOG_GLOB=\"/var/log/httpd/domains/*.log /var/log/nginx/domains/*.log\"\n        ERRLOG_GLOB=\"/var/log/httpd/domains/*.error.log /var/log/nginx/domains/*.error.log /var/log/httpd/error_log\"\n        FPM_POOL_GLOB=\"/usr/local/directadmin/data/users/*/php/php-fpm*.conf /usr/local/php*/etc/php-fpm.d/*.conf\"\n        FPM_LOG_GLOB=\"/usr/local/php*/var/log/php-fpm.log /var/log/php-fpm*.log\"\n        MAIL_LOG=\"/var/log/exim/mainlog /var/log/maillog\"\n    elif [ -d /usr/local/psa ] || [ -d /opt/psa ] || [ -f /usr/local/psa/bin/sw-engine-pleskrun ]; then\n        PANEL=\"Plesk ($(cat /usr/local/psa/version 2>/dev/null | awk '{print $1}' | grep . || echo 'installed'))\"\n        DOMLOG_GLOB=\"/var/www/vhosts/system/*/logs/*access*log\"\n        ERRLOG_GLOB=\"/var/www/vhosts/system/*/logs/*error*log /var/log/httpd/error_log /var/log/nginx/error.log\"\n        FPM_POOL_GLOB=\"/opt/plesk/php/*/etc/php-fpm.d/*.conf /etc/php/*/fpm/pool.d/*.conf\"\n        FPM_LOG_GLOB=\"/var/log/plesk-php*-fpm/error.log\"\n        MAIL_LOG=\"/var/log/maillog /var/log/mail.log\"\n    fi\nfi",
             "category": "Bootstrap",
-            "description": "Silently detect control panel, version, and set $PANEL, $DOMLOG_GLOB, $FPM_POOL_GLOB, and $FPM_LOG_GLOB"
+            "description": "Detect panel per host hop and set $PANEL, $DOMLOG_GLOB, $ERRLOG_GLOB, $FPM_POOL_GLOB, $FPM_LOG_GLOB, $MAIL_LOG, $DB_LOG, $FW_LOG"
         },
         {
             "name": "Panel Check",
@@ -95,6 +95,48 @@
             "command": "wp db query \"SELECT table_name FROM information_schema.tables WHERE table_schema = DATABASE() AND engine = 'MyISAM';\"",
             "category": "wp-cli",
             "description": "Check WordPress database for MyISAM tables via WP-CLI"
+        },
+        {
+            "name": "5xx_root_cause",
+            "command": "echo \"=== 5xx Errors This Hour ($PANEL) ===\"; grep -h $(date +%d/%b/%Y:%H) $DOMLOG_GLOB 2>/dev/null | awk '$9 ~ /^50[0234]$/ {print $9, $7}' | sort | uniq -c | sort -nr | head -15; echo \"=== Matching Web Error Log Hits ===\"; grep -hE \"$(date +%H):[0-9]{2}:[0-9]{2}\" $ERRLOG_GLOB 2>/dev/null | grep -iE \"error|crit|alert|emerg|timeout|upstream|denied|modsecurity\" | tail -n 20; echo \"=== PHP-FPM / DB / OOM Triggers ===\"; grep -hE \"reached (pm\\.)?max_children|server reached|too many connections|deadlock|Out of memory|oom-killer\" $FPM_LOG_GLOB $DB_LOG /var/log/messages /var/log/syslog 2>/dev/null | tail -n 20",
+            "category": "Root-Cause Correlator",
+            "description": "Correlate 500/502/503/504 spikes with web errors, PHP-FPM saturation, DB errors, and OOM kills"
+        },
+        {
+            "name": "correlate_domain",
+            "command": "echo \"=== Domain: {{DOMAIN}} ($PANEL) ===\"; echo \"-- Top HTTP Statuses Today --\"; grep -h $(date +%d/%b/%Y) $DOMLOG_GLOB 2>/dev/null | grep -F '{{DOMAIN}}' | awk '{print $9}' | sort | uniq -c | sort -nr; echo \"-- Recent Web Errors --\"; grep -hF '{{DOMAIN}}' $ERRLOG_GLOB 2>/dev/null | tail -n 25; echo \"-- PHP-FPM / Resource Warnings --\"; grep -hE \"reached (pm\\.)?max_children|SIGKILL|SIGTERM|memory limit\" $FPM_LOG_GLOB 2>/dev/null | tail -n 15",
+            "category": "Root-Cause Correlator",
+            "description": "Trace HTTP statuses, web error logs, and PHP-FPM/memory limits for {{DOMAIN}}"
+        },
+        {
+            "name": "correlate_ip",
+            "command": "echo \"=== Cross-Layer Trace for IP: {{IP}} ($PANEL) ===\"; echo \"-- Web Hits & Statuses --\"; grep -hF '{{IP}}' $DOMLOG_GLOB 2>/dev/null | awk '{print $9, $6, $7}' | sort | uniq -c | sort -nr | head -15; echo \"-- Web / ModSecurity Errors --\"; grep -hF '{{IP}}' $ERRLOG_GLOB 2>/dev/null | tail -n 15; echo \"-- Mail / Auth Activity --\"; grep -hF '{{IP}}' $MAIL_LOG 2>/dev/null | tail -n 15; echo \"-- Firewall / LFD / Fail2Ban --\"; grep -hF '{{IP}}' $FW_LOG 2>/dev/null | tail -n 15",
+            "category": "Root-Cause Correlator",
+            "description": "Trace {{IP}} across web logs, ModSecurity, mail logs, and CSF/LFD/Fail2Ban"
+        },
+        {
+            "name": "mail_queue_source",
+            "command": "echo \"=== Mail Queue & Top Senders ($PANEL) ===\"; if command -v exim >/dev/null 2>&1; then echo \"Exim Queue Count: $(exim -bpc)\"; grep -h \"A=dovecot_\\|A=login:\\|A=plain:\" $MAIL_LOG 2>/dev/null | grep $(date +%Y-%m-%d) | awk '{for(i=1;i<=NF;i++) if($i ~ /^A=/) print $i}' | sort | uniq -c | sort -nr | head -15; grep -h \"cwd=/home\\|cwd=/var/www\" $MAIL_LOG 2>/dev/null | grep $(date +%Y-%m-%d) | awk '{for(i=1;i<=NF;i++) if($i ~ /^cwd=/) print $i}' | sort | uniq -c | sort -nr | head -15; elif command -v postqueue >/dev/null 2>&1; then postqueue -p | tail -n 20; grep -h \"sasl_username=\" $MAIL_LOG 2>/dev/null | awk -F'sasl_username=' '{print $2}' | sort | uniq -c | sort -nr | head -15; fi",
+            "category": "Root-Cause Correlator",
+            "description": "Check Exim/Postfix queue size, top authenticated senders, and PHP script mail paths"
+        },
+        {
+            "name": "waf_modsec_rules",
+            "command": "echo \"=== Top ModSecurity / WAF Rule IDs Today ($PANEL) ===\"; grep -h $(date +%d/%b/%Y) $ERRLOG_GLOB /var/log/modsec_audit.log /var/log/httpd/modsec_audit.log /var/log/nginx/modsec_audit.log 2>/dev/null | grep -oE '\\[id \"[0-9]+\"\\]' | sort | uniq -c | sort -nr | head -15",
+            "category": "Security / WAF",
+            "description": "Rank top triggered ModSecurity / Imunify WAF rule IDs today"
+        },
+        {
+            "name": "ip_block_audit",
+            "command": "echo \"=== Firewall / Imunify / CSF Audit for {{IP}} ($PANEL) ===\"; if command -v imunify360-agent >/dev/null 2>&1; then echo \"-- Imunify360 Status --\"; imunify360-agent ip-list local list --by-ip '{{IP}}' 2>/dev/null; grep -hF '{{IP}}' /var/log/imunify360/console.log /var/log/imunify360/error.log 2>/dev/null | tail -n 10; fi; if command -v csf >/dev/null 2>&1; then echo \"-- CSF / LFD Status --\"; csf -g '{{IP}}' 2>/dev/null | tail -n 15; fi; echo \"-- ModSecurity Hits --\"; grep -hF '{{IP}}' $ERRLOG_GLOB /var/log/modsec_audit.log 2>/dev/null | grep -iE 'modsecurity|denied|403' | tail -n 10",
+            "category": "Security / WAF",
+            "description": "Check if {{IP}} is blocked/graylisted in Imunify360, CSF/LFD, or ModSecurity"
+        },
+        {
+            "name": "imunify_recent_incidents",
+            "command": "echo \"=== Recent Imunify360 Incidents & Blocked IPs ($PANEL) ===\"; if command -v imunify360-agent >/dev/null 2>&1; then imunify360-agent incident list --limit 15 2>/dev/null || tail -n 25 /var/log/imunify360/console.log 2>/dev/null; else echo \"imunify360-agent not installed on $(hostname)\"; fi",
+            "category": "Security / WAF",
+            "description": "Show latest 15 Imunify360 WAF/malware/brute-force incidents"
         }
     ],
     "recipes": [
@@ -124,6 +166,25 @@
                 "max_children_board",
                 "fpm_settings",
                 "find_mem_limit"
+            ]
+        },
+        {
+            "name": "Full Root-Cause Triage",
+            "oneliners": [
+                "Panel Check",
+                "5xx_root_cause",
+                "top_cpu_users",
+                "top_mem_users",
+                "mail_queue_source"
+            ]
+        },
+        {
+            "name": "IP / WAF Block Triage",
+            "oneliners": [
+                "Panel Check",
+                "ip_block_audit",
+                "correlate_ip",
+                "waf_modsec_rules"
             ]
         }
     ]
