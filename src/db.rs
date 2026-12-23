@@ -365,6 +365,14 @@ pub fn apply_bootstrap(command: &str) -> String {
     if smart && !uses_bootstrap_vars(command, boot_cmd) {
         return command.to_string();
     }
-    let guarded_boot = format!("stty -echo 2>/dev/null; {boot_cmd}; stty echo 2>/dev/null");
+    let one_line_boot = boot_cmd
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect::<Vec<_>>()
+        .join("; ")
+        .replace("then; ", "then ")
+        .replace("else; ", "else ");
+    let guarded_boot = format!("{one_line_boot}; printf '\\033[1A\\033[2K'");
     format!("{guarded_boot}\n{command}")
 }
