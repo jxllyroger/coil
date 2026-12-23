@@ -404,18 +404,28 @@ impl App {
     fn dispatch_command(&mut self, raw_cmd: &str) {
         if self.tabs.is_empty() { self.add_tab("local", None); }
         let boot_cmd = apply_bootstrap(raw_cmd);
-        let cmd_to_run = if boot_cmd != raw_cmd { &boot_cmd } else { raw_cmd };
+        let has_boot = boot_cmd != raw_cmd;
         if self.broadcast {
             for tab in &mut self.tabs {
                 let mut panes = Vec::new();
                 tab.root.collect_panes_mut(&mut panes);
                 for p in panes {
-                    p.send_command(cmd_to_run);
+                    if has_boot && !p.bootstrapped {
+                        p.send_command(&boot_cmd);
+                        p.bootstrapped = true;
+                    } else {
+                        p.send_command(raw_cmd);
+                    }
                 }
             }
         } else if let Some(tab) = self.tabs.get_mut(self.active_tab) {
             if let Some(p) = tab.root.find_mut(tab.active_id) {
-                p.send_command(cmd_to_run);
+                if has_boot && !p.bootstrapped {
+                    p.send_command(&boot_cmd);
+                    p.bootstrapped = true;
+                } else {
+                    p.send_command(raw_cmd);
+                }
             }
         }
     }
@@ -1301,7 +1311,22 @@ _ => {}
 }
 }
 let bytes: Option<Vec<u8>> = match &event.logical_key {
-Key::Named(NamedKey::Enter) => Some(b"\r".to_vec()),
+Key::Named(NamedKey::Enter) => {
+    if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+        if let Some(p) = tab.root.find_mut(tab.active_id) {
+            let st = p.state.lock().unwrap();
+            if let Some(row) = st.grid.get(st.cy) {
+                let line: String = row.iter().map(|c| c.ch).collect();
+                let trimmed = line.trim();
+                if trimmed.contains("ssh ") || trimmed.ends_with("exit") || trimmed.ends_with("logout") {
+                    drop(st);
+                    p.bootstrapped = false;
+                }
+            }
+        }
+    }
+    Some(b"\r".to_vec())
+}
 Key::Named(NamedKey::Backspace) if ctrl => Some(b"\x17".to_vec()),
 Key::Named(NamedKey::Backspace) => Some(b"\x7f".to_vec()),
 Key::Named(NamedKey::Tab) => Some(b"\t".to_vec()),

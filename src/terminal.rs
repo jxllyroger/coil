@@ -559,6 +559,7 @@ pub struct Pane {
     pub tx: SyncSender<Vec<u8>>,
     pub master: Box<dyn MasterPty + Send>,
     pub rect: Rect,
+    pub bootstrapped: bool,
     pub sel_start: Option<(usize, usize)>,
     pub sel_end: Option<(usize, usize)>,
 }
@@ -631,6 +632,7 @@ impl Pane {
             tx,
             master: pair.master,
             rect: Rect { x: 0, y: 0, w: 800, h: 500 },
+            bootstrapped: false,
             sel_start: None,
             sel_end: None,
         }
