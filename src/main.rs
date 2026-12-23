@@ -152,6 +152,7 @@ struct App {
     next_id: usize,
     sidebar_open: bool,
     sidebar_filter: String,
+    sidebar_scroll: usize,
     sidebar_focus_filter: bool,
     expanded_folders: HashSet<String>,
     sidebar_rows: Vec<SidebarRow>,
@@ -403,32 +404,21 @@ impl App {
     fn dispatch_command(&mut self, raw_cmd: &str) {
         if self.tabs.is_empty() { self.add_tab("local", None); }
         let boot_cmd = apply_bootstrap(raw_cmd);
-        let has_boot = boot_cmd != raw_cmd;
+        let cmd_to_run = if boot_cmd != raw_cmd { &boot_cmd } else { raw_cmd };
         if self.broadcast {
             for tab in &mut self.tabs {
                 let mut panes = Vec::new();
                 tab.root.collect_panes_mut(&mut panes);
                 for p in panes {
-                    if has_boot && !p.bootstrapped {
-p.send_command(&boot_cmd);
-p.bootstrapped = true;
-} else {
-p.send_command(raw_cmd);
-}
-}
-}
-} else if let Some(tab) = self.tabs.get_mut(self.active_tab) {
-if let Some(p) = tab.root.find_mut(tab.active_id) {
-if has_boot && !p.bootstrapped {
-p.send_command(&boot_cmd);
-p.bootstrapped = true;
-} else {
-p.send_command(raw_cmd);
-}
-}
-}
-}
-
+                    p.send_command(cmd_to_run);
+                }
+            }
+        } else if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+            if let Some(p) = tab.root.find_mut(tab.active_id) {
+                p.send_command(cmd_to_run);
+            }
+        }
+    }
 }
 
 impl App {
@@ -509,7 +499,11 @@ impl App {
 
             let list_y = fy + 34;
             let bot_bar_y = cy + ch_avail.saturating_sub(36);
-            for (i, row) in self.sidebar_rows.iter().enumerate() {
+            let max_vis = bot_bar_y.saturating_sub(list_y) / 24;
+            if self.sidebar_scroll > self.sidebar_rows.len().saturating_sub(max_vis) {
+                self.sidebar_scroll = self.sidebar_rows.len().saturating_sub(max_vis);
+            }
+            for (i, row) in self.sidebar_rows.iter().skip(self.sidebar_scroll).enumerate() {
                 let ry = list_y + i * 24;
                 if ry + 22 > bot_bar_y { break; }
                 if hit(self.cursor_px.0, self.cursor_px.1, 4, ry, SIDEBAR_W - 8, 22) {
@@ -1010,7 +1004,7 @@ self.renaming_selected = false;
                         self.views.selected_idx = 0;
                         self.views.form = None;
                     } else if py >= fy + 34 && py < bot_bar_y {
-                        let idx = (py - (fy + 34)) / 24;
+                        let idx = self.sidebar_scroll + (py - (fy + 34)) / 24;
                         if let Some(row) = self.sidebar_rows.get(idx).cloned() {
                             if button == MouseButton::Right && row.kind != "folder" {
                                 toggle_pin(&row.name, row.kind);
@@ -1126,6 +1120,16 @@ let lines = match delta {
 MouseScrollDelta::LineDelta(_, y) => y as isize * 3,
 MouseScrollDelta::PixelDelta(p) => (p.y / 12.0) as isize,
 };
+if self.sidebar_open && self.cursor_px.0 < SIDEBAR_W {
+    let step = lines.unsigned_abs().max(1);
+    if lines > 0 {
+        self.sidebar_scroll = self.sidebar_scroll.saturating_sub(step);
+    } else if lines < 0 {
+        self.sidebar_scroll = self.sidebar_scroll.saturating_add(step);
+    }
+    if let Some(win) = &self.window { win.request_redraw(); }
+    return;
+}
 if let Some(tab) = self.tabs.get_mut(self.active_tab) {
 if let Some(p) = tab.root.find_mut(tab.active_id) {
 let mut st = p.state.lock().unwrap();
@@ -1409,6 +1413,7 @@ active_tab: 0,
 next_id: 1,
 sidebar_open: get_setting("sidebar_visible").as_deref() == Some("true"),
 sidebar_filter: String::new(),
+        sidebar_scroll: 0,
 sidebar_focus_filter: false,
 expanded_folders: {
             let mut s = HashSet::new();

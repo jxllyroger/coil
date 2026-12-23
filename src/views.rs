@@ -529,19 +529,21 @@ _ => {}
 OverlayAction::Redraw
 }
 Key::Character(s) if s.eq_ignore_ascii_case("d") => {
-vs.selected_idx = vs.selected_idx.saturating_sub(1);
 match vs.screen {
 Screen::OneLiners => if let Some(ol) = get_oneliners().get(vs.selected_idx) {
 delete_oneliner(&ol.name);
 vs.status_msg = Some(format!("Deleted '{}'", ol.name));
+vs.selected_idx = vs.selected_idx.saturating_sub(1);
 },
 Screen::Recipes => if let Some(r) = get_recipes().get(vs.selected_idx) {
 delete_recipe(&r.name);
 vs.status_msg = Some(format!("Deleted '{}'", r.name));
+vs.selected_idx = vs.selected_idx.saturating_sub(1);
 },
 Screen::SshConfig => if let Some(h) = parse_ssh_config().get(vs.selected_idx) {
 let _ = delete_host(&h.host);
 vs.status_msg = Some(format!("Deleted '{}'", h.host));
+vs.selected_idx = vs.selected_idx.saturating_sub(1);
 },
 _ => {}
 }
