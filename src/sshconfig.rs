@@ -173,7 +173,9 @@ fn write_lines(lines: &[String]) -> Result<(), String> {
     let target = std::fs::canonicalize(&cfg).unwrap_or(cfg);
     let dir = target.parent().unwrap_or(std::path::Path::new("."));
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    let _ = std::fs::set_permissions(dir, Permissions::from_mode(0o700));
+    if dir.ends_with(".ssh") {
+        let _ = std::fs::set_permissions(dir, Permissions::from_mode(0o700));
+    }
 
     let tmp = dir.join(format!(".config.coil-{}", std::process::id()));
     {
@@ -238,7 +240,7 @@ pub fn add_host(name: &str, options: &[(String, String)]) -> Result<(), String> 
 pub fn update_host(
     original_name: &str,
     new_name: &str,
-    changes: &HashMap<String, (String, String)>,
+    changes: &HashMap<String, String>,
 ) -> Result<(), String> {
     if changes.is_empty() && new_name == original_name {
         return Ok(());
@@ -258,7 +260,7 @@ pub fn update_host(
 
     let mut deletions: Vec<usize> = Vec::new();
     let mut additions: Vec<String> = Vec::new();
-    for (key, (_old, new)) in changes {
+    for (key, new) in changes {
         if let Some((i, ind, k, sep, _val)) = opts.iter().find(|o| o.2.eq_ignore_ascii_case(key)) {
             if new.is_empty() {
                 deletions.push(*i);

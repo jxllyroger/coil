@@ -1,5 +1,5 @@
 use crate::themes::ThemeSpec;
-use portable_pty::{native_pty_system, CommandBuilder, MasterPty, PtySize};
+use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize};
 use std::{
     collections::VecDeque,
     env,
@@ -96,6 +96,7 @@ pub struct TermState {
     pub rows: usize,
     pub grid: Vec<Vec<Cell>>,
     pub wrapped: Vec<bool>,
+    pub saved_wrapped: Vec<bool>,
     pub alt_grid: Option<Vec<Vec<Cell>>>,
     pub saved_cursor: (usize, usize),
     pub scroll_top: usize,
@@ -111,17 +112,20 @@ pub struct TermState {
     pub bg: u32,
     pub inverse: bool,
     pub attrs: u8,
-    pub focus_events: bool,
     pub bracketed_paste: bool,
     pub app_cursor: bool,
     pub last_char: char,
     pub cursor_visible: bool,
     pub title: Option<String>,
     pub bell_until: Option<Instant>,
-    pub mouse_mode: u16,
-    pub mouse_sgr: bool,
-    pub kitty_kbd_stack: Vec<u16>,
     pub theme: ThemeSpec,
+}
+
+fn fit(grid: &mut Vec<Vec<Cell>>, cols: usize, rows: usize, blank: Cell) {
+    for row in grid.iter_mut() {
+        row.resize(cols, blank);
+    }
+    grid.resize(rows, vec![blank; cols]);
 }
 
 impl TermState {
@@ -137,6 +141,7 @@ impl TermState {
             rows,
             grid: vec![vec![blank; cols]; rows],
             wrapped: vec![false; rows],
+            saved_wrapped: Vec::new(),
             alt_grid: None,
             saved_cursor: (0, 0),
             scroll_top: 0,
@@ -152,16 +157,12 @@ impl TermState {
             bg: theme.bg,
             inverse: false,
             attrs: 0,
-            focus_events: false,
             bracketed_paste: false,
             app_cursor: false,
             last_char: ' ',
             cursor_visible: true,
             title: None,
             bell_until: None,
-            mouse_mode: 0,
-            mouse_sgr: false,
-            kitty_kbd_stack: Vec::new(),
             theme,
         }
     }
@@ -280,20 +281,60 @@ impl TermState {
         out
     }
 
+    fn push_scrollback(&mut self, line: Vec<Cell>, wrapped: bool) {
+        if self.scrollback_cap == 0 {
+            return;
+        }
+        if self.scrollback.len() >= self.scrollback_cap {
+            self.scrollback.pop_front();
+            self.scrollback_wrapped.pop_front();
+            self.scrollback_dropped += 1;
+        }
+        self.scrollback.push_back(line);
+        self.scrollback_wrapped.push_back(wrapped);
+        // keep a scrolled-back view anchored while output arrives
+        if self.scroll_offset > 0 {
+            self.scroll_offset = (self.scroll_offset + 1).min(self.scrollback.len());
+        }
+    }
+
     pub fn resize(&mut self, cols: usize, rows: usize) {
         let (cols, rows) = (cols.max(2), rows.max(2));
         if cols == self.cols && rows == self.rows {
             return;
         }
-        let mut ng = vec![vec![self.blank(); cols]; rows];
-        let mut nw = vec![false; rows];
-        for r in 0..rows.min(self.rows) {
-            nw[r] = self.wrapped.get(r).copied().unwrap_or(false);
-            for c in 0..cols.min(self.cols) { ng[r][c] = self.grid[r][c]; }
+        let blank = self.blank();
+        let in_alt = self.alt_grid.is_some();
+        let (mut main, mut main_wrapped, mut main_cy) = match self.alt_grid.take() {
+            Some(g) => (g, std::mem::take(&mut self.saved_wrapped), self.saved_cursor.1),
+            None => (std::mem::take(&mut self.grid), std::mem::take(&mut self.wrapped), self.cy),
+        };
+        // when shrinking, move top lines to scrollback so the cursor line stays
+        let excess = (main_cy + 1).saturating_sub(rows).min(main.len());
+        let flags: Vec<bool> = main_wrapped.drain(..excess.min(main_wrapped.len())).collect();
+        for (line, w) in main.drain(..excess).zip(flags) {
+            self.push_scrollback(line, w);
         }
-        self.cols = cols; self.rows = rows; self.grid = ng; self.wrapped = nw;
-        self.scroll_top = 0; self.scroll_bottom = rows - 1;
-        self.cx = self.cx.min(cols - 1); self.cy = self.cy.min(rows - 1);
+        main_cy -= excess;
+        fit(&mut main, cols, rows, blank);
+        main_wrapped.resize(rows, false);
+        if in_alt {
+            fit(&mut self.grid, cols, rows, blank);
+            self.wrapped.resize(rows, false);
+            self.alt_grid = Some(main);
+            self.saved_wrapped = main_wrapped;
+            self.saved_cursor.1 = main_cy;
+            self.cy = self.cy.min(rows - 1);
+        } else {
+            self.grid = main;
+            self.wrapped = main_wrapped;
+            self.cy = main_cy.min(rows - 1);
+        }
+        self.cols = cols;
+        self.rows = rows;
+        self.scroll_top = 0;
+        self.scroll_bottom = rows - 1;
+        self.cx = self.cx.min(cols - 1);
     }
 
     fn newline(&mut self) {
@@ -302,14 +343,8 @@ impl TermState {
         if self.cy == bot {
             let removed = self.grid.remove(top_idx);
             let rem_w = self.wrapped.remove(top_idx);
-            if top_idx == 0 && self.alt_grid.is_none() && self.scrollback_cap > 0 {
-                if self.scrollback.len() >= self.scrollback_cap {
-                    self.scrollback.pop_front();
-                    self.scrollback_wrapped.pop_front();
-                    self.scrollback_dropped += 1;
-                }
-                self.scrollback.push_back(removed);
-                self.scrollback_wrapped.push_back(rem_w);
+            if top_idx == 0 && self.alt_grid.is_none() {
+                self.push_scrollback(removed, rem_w);
             }
             self.grid.insert(bot, vec![self.blank(); self.cols]);
             self.wrapped.insert(bot, false);
@@ -318,10 +353,8 @@ impl TermState {
         }
     }
 }
-
 impl Perform for TermState {
     fn print(&mut self, c: char) {
-        self.scroll_offset = 0;
         self.last_char = c;
         let w = char_width(c);
         if self.cx + w > self.cols {
@@ -363,6 +396,8 @@ impl Perform for TermState {
                     if self.cy == top {
                         self.grid.remove(bot);
                         self.grid.insert(top, vec![self.blank(); self.cols]);
+                        self.wrapped.remove(bot);
+                        self.wrapped.insert(top, false);
                     } else if self.cy > 0 {
                         self.cy -= 1;
                     }
@@ -385,33 +420,25 @@ impl Perform for TermState {
         let first = p.first().copied().unwrap_or(0);
         let blank = self.blank();
 
-        if intermediates == [b'>'] && action == 'u' {
-            self.kitty_kbd_stack.push(first);
-            return;
-        }
-        if intermediates == [b'<'] && action == 'u' {
-            let count = (first.max(1) as usize).min(self.kitty_kbd_stack.len());
-            for _ in 0..count { self.kitty_kbd_stack.pop(); }
+        if !intermediates.is_empty() && intermediates != [b'?'] {
             return;
         }
         if intermediates == [b'?'] {
             match first {
                 1 => match action { 'h' => self.app_cursor = true, 'l' => self.app_cursor = false, _ => {} },
                 25 => match action { 'h' => self.cursor_visible = true, 'l' => self.cursor_visible = false, _ => {} },
-                1000 | 1002 | 1003 => match action { 'h' => self.mouse_mode = first, 'l' if self.mouse_mode == first => self.mouse_mode = 0, _ => {} },
-                1006 => match action { 'h' => self.mouse_sgr = true, 'l' => self.mouse_sgr = false, _ => {} },
-                1004 => match action { 'h' => self.focus_events = true, 'l' => self.focus_events = false, _ => {} },
                 2004 => match action { 'h' => self.bracketed_paste = true, 'l' => self.bracketed_paste = false, _ => {} },
                 1049 | 47 | 1047 => match action {
                     'h' if self.alt_grid.is_none() => {
                         let old = std::mem::replace(&mut self.grid, vec![vec![blank; self.cols]; self.rows]);
                         self.alt_grid = Some(old);
+                        self.saved_wrapped = std::mem::replace(&mut self.wrapped, vec![false; self.rows]);
                         self.saved_cursor = (self.cx, self.cy);
                         self.cx = 0; self.cy = 0; self.scroll_offset = 0;
                     }
                     'l' => if let Some(orig) = self.alt_grid.take() {
                         self.grid = orig;
-                        self.resize(self.cols, self.rows);
+                        self.wrapped = std::mem::take(&mut self.saved_wrapped);
                         self.cx = self.saved_cursor.0.min(self.cols - 1);
                         self.cy = self.saved_cursor.1.min(self.rows - 1);
                     },
@@ -434,20 +461,22 @@ impl Perform for TermState {
             }
             'J' => match first {
                 2 | 3 => {
-                    if first == 3 { self.scrollback_dropped += self.scrollback.len(); self.scrollback.clear(); self.scroll_offset = 0; }
+                    if first == 3 { self.scrollback_dropped += self.scrollback.len(); self.scrollback.clear(); self.scrollback_wrapped.clear(); self.scroll_offset = 0; }
                     self.grid = vec![vec![blank; self.cols]; self.rows];
+                    self.wrapped = vec![false; self.rows];
                     self.cx = 0; self.cy = 0;
                 }
                 0 => {
                     for c in self.cx..self.cols { self.grid[self.cy][c] = blank; }
-                    for r in (self.cy + 1)..self.rows { self.grid[r] = vec![blank; self.cols]; }
+                    self.wrapped[self.cy] = false;
+                    for r in (self.cy + 1)..self.rows { self.grid[r] = vec![blank; self.cols]; self.wrapped[r] = false; }
                 }
                 _ => {}
             },
             'K' => match first {
-                0 => for c in self.cx..self.cols { self.grid[self.cy][c] = blank; },
+                0 => { for c in self.cx..self.cols { self.grid[self.cy][c] = blank; } self.wrapped[self.cy] = false; }
                 1 => for c in 0..=self.cx.min(self.cols - 1) { self.grid[self.cy][c] = blank; },
-                2 => self.grid[self.cy] = vec![blank; self.cols],
+                2 => { self.grid[self.cy] = vec![blank; self.cols]; self.wrapped[self.cy] = false; }
                 _ => {}
             },
             'd' => self.cy = (first.max(1) as usize - 1).min(self.rows - 1),
@@ -480,6 +509,8 @@ impl Perform for TermState {
                     for _ in 0..n {
                         self.grid.remove(bot);
                         self.grid.insert(self.cy, vec![blank; self.cols]);
+                        self.wrapped.remove(bot);
+                        self.wrapped.insert(self.cy, false);
                     }
                 }
             }
@@ -490,6 +521,8 @@ impl Perform for TermState {
                     for _ in 0..n {
                         self.grid.remove(self.cy);
                         self.grid.insert(bot, vec![blank; self.cols]);
+                        self.wrapped.remove(self.cy);
+                        self.wrapped.insert(bot, false);
                     }
                 }
             }
@@ -503,11 +536,12 @@ impl Perform for TermState {
                 let bot_idx = self.scroll_bottom.min(self.rows - 1);
                 for _ in 0..(first.max(1) as usize).min(bot_idx - top_idx + 1) {
                     let removed = self.grid.remove(top_idx);
-                    if top_idx == 0 && self.alt_grid.is_none() && self.scrollback_cap > 0 {
-                        if self.scrollback.len() >= self.scrollback_cap { self.scrollback.pop_front(); }
-                        self.scrollback.push_back(removed);
+                    let rem_w = self.wrapped.remove(top_idx);
+                    if top_idx == 0 && self.alt_grid.is_none() {
+                        self.push_scrollback(removed, rem_w);
                     }
                     self.grid.insert(bot_idx, vec![blank; self.cols]);
+                    self.wrapped.insert(bot_idx, false);
                 }
             }
             'T' => {
@@ -516,6 +550,8 @@ impl Perform for TermState {
                 for _ in 0..(first.max(1) as usize).min(bot_idx - top_idx + 1) {
                     self.grid.remove(bot_idx);
                     self.grid.insert(top_idx, vec![blank; self.cols]);
+                    self.wrapped.remove(bot_idx);
+                    self.wrapped.insert(top_idx, false);
                 }
             }
             'm' => {
@@ -558,6 +594,7 @@ pub struct Pane {
     pub state: Arc<Mutex<TermState>>,
     pub tx: SyncSender<Vec<u8>>,
     pub master: Box<dyn MasterPty + Send>,
+    pub child: Box<dyn Child + Send + Sync>,
     pub rect: Rect,
     pub bootstrapped: bool,
     pub sel_start: Option<(usize, usize)>,
@@ -592,7 +629,7 @@ impl Pane {
         }
         cmd.env("TERM", "xterm-256color");
         cmd.env("COLORTERM", "truecolor");
-        let _ = pair.slave.spawn_command(cmd).unwrap();
+        let child = pair.slave.spawn_command(cmd).unwrap();
 
         let state = Arc::new(Mutex::new(TermState::new(cols, rows, scrollback_cap, theme)));
         let st_bg = state.clone();
@@ -631,6 +668,7 @@ impl Pane {
             state,
             tx,
             master: pair.master,
+            child,
             rect: Rect { x: 0, y: 0, w: 800, h: 500 },
             bootstrapped: false,
             sel_start: None,
@@ -649,6 +687,14 @@ impl Pane {
         payload.push(b'\n');
         self.state.lock().unwrap().scroll_offset = 0;
         self.write_bytes(&payload);
+    }
+}
+
+impl Drop for Pane {
+    fn drop(&mut self) {
+        // kill before the PTY writer drops, which sends newline + EOF
+        let _ = self.child.kill();
+        let _ = self.child.wait();
     }
 }
 

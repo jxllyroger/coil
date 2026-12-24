@@ -10,7 +10,7 @@ echo "=== Coil Installer (Portable Pure-Rust) ==="
 
 if ! command -v cargo &>/dev/null; then
     echo "Installing Rust toolchain..."
-    curl --proto '=https' --tlsv1.2 -sSf https://rustup.rs | sh -s -- -y
+    curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
     source "$HOME/.cargo/env"
 fi
 
@@ -33,7 +33,7 @@ Terminal=false
 Categories=System;TerminalEmulator;
 DESKTOP
 
-rm -rf "$HOME/.local/share/coil"
+# rm -rf "$HOME/.local/share/coil"   # disabled: deleted data without warning
 
 if [[ ":$PATH:" != *":$BIN_DIR:"* ]] && [ -f "$HOME/.bashrc" ]; then
     grep -qxF 'export PATH="$HOME/.local/bin:$PATH"' "$HOME/.bashrc" || echo 'export PATH="$HOME/.local/bin:$PATH"' >> "$HOME/.bashrc"

@@ -96,7 +96,7 @@ fn paste_to_pane(pane: &mut Pane, data: &[u8]) {
     if bracketed {
         let mut buf = Vec::with_capacity(data.len() + 12);
         buf.extend_from_slice(b"\x1b[200~");
-        buf.extend_from_slice(data);
+        buf.extend(data.iter().copied().filter(|&b| b != 0x1b));
         buf.extend_from_slice(b"\x1b[201~");
         pane.write_bytes(&buf);
     } else {
@@ -355,12 +355,59 @@ impl App {
     fn close_tab(&mut self, idx: usize) {
         if idx >= self.tabs.len() || self.tabs[idx].pinned { return; }
         self.tabs.remove(idx);
+        if idx < self.active_tab { self.active_tab -= 1; }
+        self.renaming_tab = None;
+        self.dragging_tab = None;
+        self.last_tab_click = None;
         if self.tabs.is_empty() {
             self.add_tab("local", None);
             return;
         }
         if self.active_tab >= self.tabs.len() { self.active_tab = self.tabs.len() - 1; }
         self.relayout();
+    }
+
+    fn split_active(&mut self, vertical: bool) {
+        let nid = self.next_id;
+        self.next_id += 1;
+        let (sb, th, px) = (self.scrollback_cap, self.theme, self.proxy.clone());
+        if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+            if tab.root.split_pane(tab.active_id, vertical, nid, sb, th, &px) {
+                tab.active_id = nid;
+            }
+        }
+        self.relayout();
+        if let Some(w) = &self.window { w.request_redraw(); }
+    }
+
+    fn close_active_pane(&mut self) {
+        let count = self.tabs.get(self.active_tab).map(|t| {
+            let mut panes = Vec::new();
+            t.root.collect_panes(&mut panes);
+            panes.len()
+        }).unwrap_or(0);
+        if count <= 1 {
+            self.close_tab(self.active_tab); // no-op for pinned tabs
+            return;
+        }
+        if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+            let old = std::mem::replace(&mut tab.root, Node::Empty);
+            if let (Some(root), _) = close_pane(old, tab.active_id) {
+                tab.active_id = root.first_id();
+                tab.root = root;
+            }
+        }
+        self.relayout();
+    }
+
+    fn zoom(&mut self, delta: f32) {
+        self.font_size = (self.font_size + delta).clamp(9.0, 42.0);
+        self.glyph_cache.clear();
+        let (m, _) = self.fonts[0].rasterize('M', self.font_size);
+        self.cell_w = m.advance_width.ceil() as usize;
+        self.cell_h = (self.font_size * 1.25).ceil() as usize;
+        self.relayout();
+        if let Some(w) = &self.window { w.request_redraw(); }
     }
 
     fn bar_y(&self, h: usize) -> usize { if self.dropdown_mode { h.saturating_sub(TOP_BAR_H) } else { 0 } }
@@ -588,7 +635,8 @@ impl App {
                             fill_rect(&mut buf, w, h, px0, py0, self.cell_w, self.cell_h, bg);
                         }
                         if cell.ch != ' ' && cell.ch != '\0' {
-                            let s = cell.ch.to_string();
+                            let mut utf = [0u8; 4];
+                            let s = cell.ch.encode_utf8(&mut utf);
                             draw_text(&mut buf, w, h, &self.fonts, &mut self.glyph_cache, px0, py0 + self.cell_h - 4, r.x + r.w, self.font_size, fg, &s);
                         }
                         let in_url = matches!(hover_url, Some((ua, ub)) if (abs_r, col) >= (ua.1, ua.0) && (abs_r, col) <= (ub.1, ub.0));
@@ -851,28 +899,9 @@ impl ApplicationHandler<(usize, bool)> for App {
                                     }
                                 }
                             }
-                            2 | 3 => {
-                                let vert = idx == 2;
-                                let nid = self.next_id;
-                                self.next_id += 1;
-                                let (sb, th, prx) = (self.scrollback_cap, self.theme, self.proxy.clone());
-                                if let Some(tab) = self.tabs.get_mut(self.active_tab) {
-                                    if tab.root.split_pane(tab.active_id, vert, nid, sb, th, &prx) {
-                                        tab.active_id = nid;
-                                    }
-                                }
-                                self.relayout();
-                            }
-                            4 => {
-                                if let Some(tab) = self.tabs.get_mut(self.active_tab) {
-                                    let old = std::mem::replace(&mut tab.root, Node::Empty);
-                                    let (nr, _) = close_pane(old, tab.active_id);
-                                    match nr {
-                                        Some(r) => { tab.active_id = r.first_id(); tab.root = r; self.relayout(); }
-                                        None => self.close_tab(self.active_tab),
-                                    }
-                                }
-                            }
+                            2 => self.split_active(true),
+                            3 => self.split_active(false),
+                            4 => self.close_active_pane(),
                             _ => {}
                         }
                     }
@@ -881,6 +910,7 @@ impl ApplicationHandler<(usize, bool)> for App {
                 }
 
                 if button == MouseButton::Middle {
+                    if self.views.var_prompt.is_some() || self.views.screen != Screen::Terminal { return; }
                     if let Some(data) = get_clip("primary") {
                         if let Some(tab) = self.tabs.get_mut(self.active_tab) {
                             if let Some(p) = tab.root.find_mut(tab.active_id) { paste_to_pane(p, &data); }
@@ -919,7 +949,8 @@ impl ApplicationHandler<(usize, bool)> for App {
                         let idx = (py - (my + 4)) / 26;
                         if let Some(host) = hosts.get(idx) {
                             self.views.screen = Screen::Terminal;
-                            self.add_tab(&host.host, Some(&format!("ssh {}", host.host)));
+                            let alias = host.host.split_whitespace().next().unwrap_or("");
+                            self.add_tab(alias, Some(&format!("ssh {alias}")));
                         }
                     }
                     if let Some(win) = &self.window { win.request_redraw(); }
@@ -997,6 +1028,7 @@ self.renaming_selected = false;
                     OverlayAction::ApplySettings => { self.reload_prefs(); if let Some(win) = &self.window { win.request_redraw(); } return; }
                     _ => {}
                 }
+                if self.views.var_prompt.is_some() || self.views.screen != Screen::Terminal { return; }
 
                 // Left Playbook Sidebar clicks
                 if self.sidebar_open && px < SIDEBAR_W {
@@ -1013,7 +1045,7 @@ self.renaming_selected = false;
                         self.views.screen = Screen::Recipes;
                         self.views.selected_idx = 0;
                         self.views.form = None;
-                    } else if py >= fy + 34 && py < bot_bar_y {
+                    } else if py >= fy + 34 && py < bot_bar_y && fy + 34 + ((py - (fy + 34)) / 24) * 24 + 22 <= bot_bar_y {
                         let idx = self.sidebar_scroll + (py - (fy + 34)) / 24;
                         if let Some(row) = self.sidebar_rows.get(idx).cloned() {
                             if button == MouseButton::Right && row.kind != "folder" {
@@ -1174,7 +1206,9 @@ hotkey::reload_x11_hotkey(move || { let _ = p.send_event((usize::MAX - 10, false
 if let Some(w) = &self.window { w.request_redraw(); }
 return;
 }
-OverlayAction::None => {}
+OverlayAction::None => {
+if self.views.var_prompt.is_some() || self.views.screen != Screen::Terminal { return; }
+}
 }
 if let Some(ti) = self.renaming_tab {
 if let Some(tab) = self.tabs.get_mut(ti) {
@@ -1230,9 +1264,13 @@ _ => {}
 if let Some(w) = &self.window { w.request_redraw(); }
 return;
 }
-if ctrl && shift && !alt {
+if ctrl && !alt {
 if let Key::Character(s) = &event.logical_key {
-if s == "+" { self.font_size = (self.font_size + 1.5).min(42.0); self.glyph_cache.clear(); let (m, _) = self.fonts[0].rasterize('M', self.font_size); self.cell_w = m.advance_width.ceil() as usize; self.cell_h = (self.font_size * 1.25).ceil() as usize; self.relayout(); if let Some(w) = &self.window { w.request_redraw(); } return; }
+match s.as_str() {
+"=" | "+" => { self.zoom(1.5); return; }
+"-" if !shift => { self.zoom(-1.5); return; }
+_ => {}
+}
 }
 }
 if ctrl && !shift && !alt {
@@ -1250,8 +1288,6 @@ self.views.open_settings();
 if let Some(w) = &self.window { w.request_redraw(); }
 return;
 }
-"=" | "+" => { self.font_size = (self.font_size + 1.5).min(42.0); self.glyph_cache.clear(); let (m, _) = self.fonts[0].rasterize('M', self.font_size); self.cell_w = m.advance_width.ceil() as usize; self.cell_h = (self.font_size * 1.25).ceil() as usize; self.relayout(); if let Some(w) = &self.window { w.request_redraw(); } return; }
-"-" => { self.font_size = (self.font_size - 1.5).max(9.0); self.glyph_cache.clear(); let (m, _) = self.fonts[0].rasterize('M', self.font_size); self.cell_w = m.advance_width.ceil() as usize; self.cell_h = (self.font_size * 1.25).ceil() as usize; self.relayout(); if let Some(w) = &self.window { w.request_redraw(); } return; }
 _ => {}
 }
 }
@@ -1260,32 +1296,9 @@ if ctrl && shift {
 if let Key::Character(s) = &event.logical_key {
 match s.to_lowercase().as_str() {
 "t" => { self.add_tab("local", None); if let Some(w) = &self.window { w.request_redraw(); } return; }
-"e" | "o" => {
-let vert = s.eq_ignore_ascii_case("e");
-let nid = self.next_id;
-self.next_id += 1;
-let (sb, th, px) = (self.scrollback_cap, self.theme, self.proxy.clone());
-if let Some(tab) = self.tabs.get_mut(self.active_tab) {
-if tab.root.split_pane(tab.active_id, vert, nid, sb, th, &px) {
-tab.active_id = nid;
-}
-}
-self.relayout();
-if let Some(w) = &self.window { w.request_redraw(); }
-return;
-}
-"w" => {
-if let Some(tab) = self.tabs.get_mut(self.active_tab) {
-let old = std::mem::replace(&mut tab.root, Node::Empty);
-let (nr, _) = close_pane(old, tab.active_id);
-match nr {
-Some(r) => { tab.active_id = r.first_id(); tab.root = r; self.relayout(); }
-None => self.close_tab(self.active_tab),
-}
-}
-if let Some(w) = &self.window { w.request_redraw(); }
-return;
-}
+"e" => { self.split_active(true); return; }
+"o" => { self.split_active(false); return; }
+"w" => { self.close_active_pane(); if let Some(w) = &self.window { w.request_redraw(); } return; }
 "c" => {
 if let Some(tab) = self.tabs.get(self.active_tab) {
 let mut ps = Vec::new();
@@ -1329,7 +1342,21 @@ Key::Named(NamedKey::Enter) => {
 }
 Key::Named(NamedKey::Backspace) if ctrl => Some(b"\x17".to_vec()),
 Key::Named(NamedKey::Backspace) => Some(b"\x7f".to_vec()),
+Key::Named(NamedKey::Tab) if shift => Some(b"\x1b[Z".to_vec()),
 Key::Named(NamedKey::Tab) => Some(b"\t".to_vec()),
+Key::Named(NamedKey::Insert) => Some(b"\x1b[2~".to_vec()),
+Key::Named(NamedKey::F1) => Some(b"\x1bOP".to_vec()),
+Key::Named(NamedKey::F2) => Some(b"\x1bOQ".to_vec()),
+Key::Named(NamedKey::F3) => Some(b"\x1bOR".to_vec()),
+Key::Named(NamedKey::F4) => Some(b"\x1bOS".to_vec()),
+Key::Named(NamedKey::F5) => Some(b"\x1b[15~".to_vec()),
+Key::Named(NamedKey::F6) => Some(b"\x1b[17~".to_vec()),
+Key::Named(NamedKey::F7) => Some(b"\x1b[18~".to_vec()),
+Key::Named(NamedKey::F8) => Some(b"\x1b[19~".to_vec()),
+Key::Named(NamedKey::F9) => Some(b"\x1b[20~".to_vec()),
+Key::Named(NamedKey::F10) => Some(b"\x1b[21~".to_vec()),
+Key::Named(NamedKey::F11) => Some(b"\x1b[23~".to_vec()),
+Key::Named(NamedKey::F12) => Some(b"\x1b[24~".to_vec()),
 Key::Named(NamedKey::Space) => Some(b" ".to_vec()),
 Key::Named(NamedKey::Escape) => Some(b"\x1b".to_vec()),
 Key::Named(NamedKey::ArrowUp | NamedKey::ArrowDown | NamedKey::ArrowRight | NamedKey::ArrowLeft) => {
@@ -1349,6 +1376,11 @@ if (b'a'..=b'z').contains(&b) { Some(vec![b - b'a' + 1]) } else { None }
 }
 Key::Character(s) => Some(s.as_bytes().to_vec()),
 _ => None,
+};
+let bytes = if alt {
+    bytes.map(|b| if b.first() == Some(&0x1b) { b } else { [vec![0x1b], b].concat() })
+} else {
+    bytes
 };
 if let Some(b) = bytes {
 if let Some(tab) = self.tabs.get_mut(self.active_tab) {
@@ -1401,7 +1433,7 @@ let proxy = event_loop.create_proxy();
 // IPC Unix socket listener
 let path = sock_path();
 let _ = fs::create_dir_all(db_dir());
-let _ = fs::remove_file(&path);
+if UnixStream::connect(&path).is_err() { let _ = fs::remove_file(&path); }
 if let Ok(listener) = UnixListener::bind(&path) {
 let ipc_proxy = proxy.clone();
 thread::spawn(move || {

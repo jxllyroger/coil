@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::env;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 const DEFAULT_LIBRARY: &str = include_str!("../assets/default_library.json");
 
@@ -61,12 +61,23 @@ fn load_lib() -> LibraryStore {
     serde_json::from_str(&raw).unwrap_or_default()
 }
 
-fn save_lib(lib: &LibraryStore) -> Result<(), String> {
-    let _ = fs::create_dir_all(db_dir());
-    let json = serde_json::to_string_pretty(lib).map_err(|e| e.to_string())?;
-    fs::write(lib_path(), json).map_err(|e| e.to_string())
+fn write_atomic(path: &Path, data: &str) -> std::io::Result<()> {
+    let target = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let tmp = target.with_extension(format!("tmp{}", std::process::id()));
+    fs::write(&tmp, data)?;
+    fs::rename(&tmp, &target)
 }
 
+fn save_lib(lib: &LibraryStore) -> Result<(), String> {
+    let _ = fs::create_dir_all(db_dir());
+    if let Ok(raw) = fs::read_to_string(lib_path()) {
+        if !raw.trim().is_empty() && serde_json::from_str::<LibraryStore>(&raw).is_err() {
+            return Err("library.json is not valid; fix it before saving.".into());
+        }
+    }
+    let json = serde_json::to_string_pretty(lib).map_err(|e| e.to_string())?;
+    write_atomic(&lib_path(), &json).map_err(|e| e.to_string())
+}
 fn load_settings() -> HashMap<String, String> {
     let Ok(raw) = fs::read_to_string(settings_path()) else {
         return HashMap::new();
@@ -77,7 +88,7 @@ fn load_settings() -> HashMap<String, String> {
 fn save_settings(map: &HashMap<String, String>) {
     let _ = fs::create_dir_all(db_dir());
     if let Ok(json) = serde_json::to_string_pretty(map) {
-        let _ = fs::write(settings_path(), json);
+        let _ = write_atomic(&settings_path(), &json);
     }
 }
 
@@ -221,7 +232,10 @@ pub fn save_recipe(
     }
     let mut lib = load_lib();
     let valid: HashSet<String> = lib.oneliners.iter().map(|o| o.name.clone()).collect();
-    let filtered: Vec<String> = oneliner_names.iter().filter(|n| valid.contains(*n)).cloned().collect();
+    if let Some(bad) = oneliner_names.iter().find(|n| !valid.contains(*n)) {
+        return Err(format!("No one-liner named '{bad}'."));
+    }
+    let filtered: Vec<String> = oneliner_names.to_vec();
 
     if let Some(orig) = original_name.filter(|o| *o != name) {
         if let Some(r) = lib.recipes.iter_mut().find(|r| r.name == orig) {

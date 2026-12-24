@@ -71,6 +71,7 @@ pub struct ViewState {
     pub settings_vals: Vec<String>,
     pub settings_idx: usize,
     pub status_msg: Option<String>,
+    pub list_first: std::cell::Cell<usize>,
 }
 
 impl ViewState {
@@ -83,6 +84,7 @@ impl ViewState {
             settings_vals: Vec::new(),
             settings_idx: 0,
             status_msg: None,
+            list_first: std::cell::Cell::new(0),
         }
     }
 
@@ -196,10 +198,14 @@ pub fn render_overlay(
     }
 
     let list_y = top + 44;
+    let visible = h.saturating_sub(list_y + 48) / 26 + 1;
+    let sel = vs.selected_idx;
+    let first = vs.list_first.get().min(sel).max((sel + 1).saturating_sub(visible));
+    vs.list_first.set(first);
     match vs.screen {
         Screen::OneLiners => {
-            for (i, ol) in get_oneliners().iter().enumerate() {
-                let ry = list_y + i * 26;
+            for (i, ol) in get_oneliners().iter().enumerate().skip(first) {
+                let ry = list_y + (i - first) * 26;
                 if ry + 24 > h.saturating_sub(24) { break; }
                 if i == vs.selected_idx { fill_rect(buf, w, h, 16, ry, w.saturating_sub(32), 24, 0x27272a); }
                 let line = format!("[{}] {}  —  {}", if ol.category.is_empty() { "General" } else { &ol.category }, ol.name, ol.description);
@@ -207,8 +213,8 @@ pub fn render_overlay(
             }
         }
         Screen::Recipes => {
-            for (i, r) in get_recipes().iter().enumerate() {
-                let ry = list_y + i * 26;
+            for (i, r) in get_recipes().iter().enumerate().skip(first) {
+                let ry = list_y + (i - first) * 26;
                 if ry + 24 > h.saturating_sub(24) { break; }
                 if i == vs.selected_idx { fill_rect(buf, w, h, 16, ry, w.saturating_sub(32), 24, 0x27272a); }
                 let line = format!("{}  →  {}", r.name, r.oneliners.join(" -> "));
@@ -216,8 +222,8 @@ pub fn render_overlay(
             }
         }
         Screen::SshConfig => {
-            for (i, host) in parse_ssh_config().iter().enumerate() {
-                let ry = list_y + i * 26;
+            for (i, host) in parse_ssh_config().iter().enumerate().skip(first) {
+                let ry = list_y + (i - first) * 26;
                 if ry + 24 > h.saturating_sub(24) { break; }
                 if i == vs.selected_idx { fill_rect(buf, w, h, 16, ry, w.saturating_sub(32), 24, 0x27272a); }
                 let line = format!("{:<22} {:<28} {}", host.host, host.get_opt("HostName").unwrap_or(""), host.get_opt("User").unwrap_or(""));
@@ -291,8 +297,7 @@ pub fn handle_overlay_click(vs: &mut ViewState, px: usize, py: usize) -> Overlay
                 return OverlayAction::Redraw;
             }
         } else {
-            let idx = (py - list_y) / 26;
-            vs.selected_idx = idx;
+            vs.selected_idx = vs.list_first.get() + (py - list_y) / 26;
             return OverlayAction::Redraw;
         }
     }
@@ -369,22 +374,22 @@ pub fn handle_overlay_key(vs: &mut ViewState, key: &Key, ctrl: bool) -> OverlayA
                     FormKind::OneLiner { orig_name } => {
                         let (n, c, cat, d) = (form.values[0].trim(), form.values[1].trim(), form.values[2].trim(), form.values[3].trim());
                         if n.is_empty() || c.is_empty() { Err("Name and command are required.".into()) }
-                        else { save_oneliner(n, c, cat, d, orig_name.as_deref(), true) }
+                        else { save_oneliner(n, c, cat, d, orig_name.as_deref(), false) }
                     }
                     FormKind::Recipe { orig_name } => {
                         let n = form.values[0].trim();
                         let steps: Vec<String> = form.values[1].split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
                         if n.is_empty() || steps.is_empty() { Err("Name and comma-separated steps required.".into()) }
-                        else { save_recipe(n, &steps, orig_name.as_deref(), true) }
+                        else { save_recipe(n, &steps, orig_name.as_deref(), false) }
                     }
                     FormKind::SshHost { orig_name } => {
                         let (h, hn, u, p) = (form.values[0].trim(), form.values[1].trim(), form.values[2].trim(), form.values[3].trim());
                         if h.is_empty() { Err("Host alias is required.".into()) }
                         else if let Some(orig) = orig_name {
                             let mut chg = HashMap::new();
-                            chg.insert("HostName".into(), (String::new(), hn.into()));
-                            chg.insert("User".into(), (String::new(), u.into()));
-                            chg.insert("Port".into(), (String::new(), p.into()));
+                            chg.insert("HostName".into(), hn.into());
+                            chg.insert("User".into(), u.into());
+                            chg.insert("Port".into(), p.into());
                             update_host(orig, h, &chg)
                         } else {
                             let mut opts = Vec::new();
@@ -458,7 +463,7 @@ pub fn handle_overlay_key(vs: &mut ViewState, key: &Key, ctrl: bool) -> OverlayA
             if len > 0 { vs.selected_idx = (vs.selected_idx + 1).min(len - 1); }
             OverlayAction::Redraw
         }
-        Key::Character(s) if s.eq_ignore_ascii_case("a") => {
+        Key::Character(s) if s.eq_ignore_ascii_case("a") && vs.screen != Screen::About => {
             vs.form = Some(match vs.screen {
                 Screen::OneLiners => InlineForm {
                     kind: FormKind::OneLiner { orig_name: None },

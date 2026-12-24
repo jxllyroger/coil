@@ -5,11 +5,12 @@ use x11rb::connection::Connection;
 use x11rb::protocol::xproto::{ConnectionExt, GrabMode, ModMask};
 use x11rb::protocol::Event;
 
-fn active_stop_flag() -> &'static Mutex<Option<Arc<AtomicBool>>> {
-    static FLAG: OnceLock<Mutex<Option<Arc<AtomicBool>>>> = OnceLock::new();
-    FLAG.get_or_init(|| Mutex::new(None))
-}
+type Worker = (Arc<AtomicBool>, std::thread::JoinHandle<()>);
 
+fn active_worker() -> &'static Mutex<Option<Worker>> {
+    static WORKER: OnceLock<Mutex<Option<Worker>>> = OnceLock::new();
+    WORKER.get_or_init(|| Mutex::new(None))
+}
 fn parse_hotkey(spec: &str) -> Option<(u16, u32)> {
     let mut mods: u16 = 0;
     let mut key_part = "";
@@ -57,9 +58,11 @@ pub fn reload_x11_hotkey<F>(on_trigger: F)
 where
     F: Fn() + Send + 'static,
 {
-    if let Ok(mut guard) = active_stop_flag().lock() {
-        if let Some(prev) = guard.take() {
-            prev.store(true, Ordering::SeqCst);
+    // wait for the old grab to be released before grabbing again
+    if let Ok(mut guard) = active_worker().lock() {
+        if let Some((stop, handle)) = guard.take() {
+            stop.store(true, Ordering::SeqCst);
+            let _ = handle.join();
         }
     }
 
@@ -73,11 +76,8 @@ where
     };
 
     let stop = Arc::new(AtomicBool::new(false));
-    if let Ok(mut guard) = active_stop_flag().lock() {
-        *guard = Some(stop.clone());
-    }
-
-    std::thread::spawn(move || {
+    let stop_for_caller = stop.clone();
+    let handle = std::thread::spawn(move || {
         let Ok((conn, screen_num)) = x11rb::connect(None) else { eprintln!("[coil] X11 connect failed"); return };
         let root = conn.setup().roots[screen_num].root;
         let min_kc = conn.setup().min_keycode;
@@ -122,7 +122,7 @@ where
                     on_trigger();
                 }
                 Ok(Some(_)) => {}
-                Ok(None) => std::thread::sleep(std::time::Duration::from_millis(5)),
+                Ok(None) => std::thread::sleep(std::time::Duration::from_millis(25)),
                 Err(_) => break,
             }
         }
@@ -131,5 +131,11 @@ where
             let _ = conn.ungrab_key(kc, root, ModMask::from(mods | extra));
         }
         let _ = conn.flush();
+        if let Ok(cookie) = conn.get_input_focus() {
+            let _ = cookie.reply();
+        };
     });
+    if let Ok(mut guard) = active_worker().lock() {
+        *guard = Some((stop_for_caller, handle));
+    }
 }
